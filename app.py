@@ -1,7 +1,10 @@
-"""Stock Return Prediction at Scale: interactive dashboard.
+"""Stock Return Prediction at Scale: a step-by-step guided dashboard.
 
 Reads the files exported by the PySpark notebook (section 7) from ./export.
 If they are missing, it runs on clearly-labelled SYNTHETIC demo data so the app always works.
+
+The app follows the project in order (1 -> 8). Every chart and table has a short
+"What it shows / How to read it / In this run" box so a newcomer can follow.
 """
 import json
 from pathlib import Path
@@ -16,33 +19,56 @@ st.set_page_config(page_title="Stock Return Prediction at Scale", page_icon="�
 
 EXPORT = Path(__file__).parent / "export"
 PPY = 252 / 21  # monthly rebalances per year
+Q = 0.10        # long the top 10 %, short the bottom 10 %
 COLORS = {"Ridge": "#60a5fa", "RandomForest": "#34d399", "GBT": "#f472b6", "SPY": "#fbbf24", "Universe": "#94a3b8"}
+REGIME_COLORS = {"Calm": "#34d399", "Normal": "#60a5fa", "Stress": "#f87171"}
+ORDER = ["Calm", "Normal", "Stress"]
 FEATS = ["ret_5", "ret_21", "ret_63", "mom_12_1", "vol_21", "vol_63", "range_21",
          "ma_50_ratio", "ma_200_ratio", "dd_252", "rsi_14", "log_dvol_21", "vol_z"]
-FEAT_DOC = {
-    "ret_5 / ret_21 / ret_63": "Return over 1 week / 1 month / 3 months (short-term reversal & momentum)",
-    "mom_12_1": "Classic 12-1 momentum: 12 months ago to 1 month ago, skipping the last month",
-    "vol_21 / vol_63": "Rolling volatility of daily returns (risk)",
-    "range_21": "Average daily high-low range relative to price",
-    "ma_50_ratio / ma_200_ratio": "Distance of price from its 50 / 200-day moving average (trend)",
-    "dd_252": "Drawdown from the 1-year high",
-    "rsi_14": "Relative Strength Index, buying vs selling pressure",
-    "log_dvol_21": "Log dollar volume (liquidity)",
-    "vol_z": "Unusual volume vs the last 3 months",
+FEAT_TABLE = pd.DataFrame([
+    ("ret_5, ret_21, ret_63", "Momentum / reversal", "Return over the last 1 week, 1 month, 3 months"),
+    ("mom_12_1", "Momentum", "Return from 12 months ago to 1 month ago (skips the last month, a classic factor)"),
+    ("vol_21, vol_63", "Risk", "How much the daily return jumps around (rolling volatility)"),
+    ("range_21", "Risk", "Average daily high-low range relative to the price"),
+    ("ma_50_ratio, ma_200_ratio", "Trend", "Price compared with its 50-day and 200-day moving average"),
+    ("dd_252", "Trend", "How far the price is below its 1-year high (drawdown)"),
+    ("rsi_14", "Pressure", "Relative Strength Index: buying vs selling pressure"),
+    ("log_dvol_21", "Liquidity", "Log of the dollar volume traded (how easy to trade)"),
+    ("vol_z", "Liquidity", "Is volume unusually high compared with the last 3 months?"),
+], columns=["Feature", "Family", "Meaning"])
+MODEL_DOC = {
+    "Ridge": "Linear regression with a penalty (L2). The simple baseline every fancier model must beat.",
+    "RandomForest": "Many decision trees voting together. Can capture non-linear effects and interactions.",
+    "GBT": "Gradient-Boosted Trees: trees built one after another, each fixing the previous one's errors.",
 }
 TICKERS = ["AAPL", "MSFT", "AMZN", "GOOGL", "META", "NVDA", "JPM", "JNJ", "XOM", "PG", "V", "UNH", "HD", "MA", "CVX",
            "ABBV", "PFE", "KO", "PEP", "MRK", "WMT", "BAC", "CSCO", "ORCL", "MCD", "DIS", "ADBE", "CRM", "NKE", "INTC",
            "T", "VZ", "CMCSA", "TXN", "QCOM", "HON", "UPS", "LOW", "IBM", "CAT", "GE", "MMM", "AXP", "GS", "BLK",
            "AMGN", "MDT", "COST", "SBUX", "BA"]
 
+STEPS = ["1. The question", "2. Data & features", "3. Training the models", "4. Backtest: would it make money?",
+         "5. Is the signal real?", "6. Market regimes", "7. Latest stock scores", "8. Conclusions & limits"]
+
 st.markdown("""
 <style>
-.hero{padding:2rem 2.2rem;border-radius:18px;background:linear-gradient(120deg,#1e3a8a 0%,#6d28d9 55%,#be185d 100%);color:#fff;margin-bottom:1rem}
-.hero h1{margin:0;font-size:2.2rem;color:#fff}.hero p{margin:.4rem 0 0;font-size:1.05rem;opacity:.92}
-.badge{display:inline-block;padding:.2rem .7rem;border-radius:99px;font-size:.78rem;font-weight:600;margin-right:.4rem;background:rgba(255,255,255,.18)}
-.demo{background:#7c2d12;color:#fed7aa;padding:.6rem 1rem;border-radius:10px;margin-bottom:1rem;font-size:.92rem}
 div[data-testid="stMetric"]{background:rgba(148,163,184,.10);padding:.8rem 1rem;border-radius:12px;border:1px solid rgba(148,163,184,.2)}
+.demo{background:#7c2d12;color:#fed7aa;padding:.6rem 1rem;border-radius:10px;margin-bottom:1rem;font-size:.92rem}
 </style>""", unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------- small UI helpers
+def explain(what, read, here=None):
+    """Standard explanation box shown under every chart / table."""
+    txt = f"**What it shows.** {what}\n\n**How to read it.** {read}"
+    if here:
+        txt += f"\n\n**In this run.** {here}"
+    st.info(txt, icon="💡")
+
+
+def show(fig, h=400):
+    fig.update_layout(template="plotly_dark", height=h, margin=dict(l=10, r=10, t=50, b=10),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", legend=dict(orientation="h", y=-0.2))
+    st.plotly_chart(fig, width="stretch")
 
 
 # ----------------------------------------------------------------------------- metrics (same logic as the notebook)
@@ -58,7 +84,7 @@ def perf(r):
 
 @st.cache_data(show_spinner=False)
 def long_short(p, q):
-    """Gross long-short returns + turnover. Costs are applied later so the cost slider is instant and exact."""
+    """Gross long-short returns + turnover. Costs are applied later so the cost slider is instant."""
     rows, prev_L, prev_S = [], set(), set()
     for d, g in p.sort_values("date").groupby("date"):
         g = g.sort_values("pred")
@@ -74,9 +100,7 @@ def long_short(p, q):
 
 @st.cache_data(show_spinner=False)
 def ic_by_date(p):
-    def f(g):
-        return g["pred"].rank().corr(g["fwd_ret"].rank())
-    return p.groupby("date").apply(f).rename("ic")
+    return p.groupby("date").apply(lambda g: g["pred"].rank().corr(g["fwd_ret"].rank())).rename("ic")
 
 
 @st.cache_data(show_spinner=False)
@@ -109,7 +133,7 @@ def make_demo():
             pred = s * (alpha / 0.035) + rng.normal(0, 1, len(TICKERS)) * 0.35
             rows.append(pd.DataFrame({"date": d, "ticker": TICKERS, "fwd_ret": fwd, "pred": pred, "model": m, "year": d.year}))
     preds = pd.concat(rows, ignore_index=True)
-    reg = pd.Series(rng.choice(["Calm", "Normal", "Stress"], len(dates), p=[.45, .4, .15]), index=dates)
+    reg = pd.Series(rng.choice(ORDER, len(dates), p=[.45, .4, .15]), index=dates)
     reg[(reg.index >= "2020-02-01") & (reg.index <= "2020-06-30")] = "Stress"
     reg[(reg.index >= "2022-01-01") & (reg.index <= "2022-10-31")] = "Stress"
     regimes = reg.rename("regime").rename_axis("date").reset_index()
@@ -117,8 +141,6 @@ def make_demo():
                        columns=["RandomForest", "GBT"])
     last = preds[(preds.date == dates[-1]) & (preds.model == "GBT")].copy()
     sig = last[["date", "ticker", "pred"]].rename(columns={"pred": "score"})
-    for f in FEATS:
-        sig[f] = rng.normal(0, 1, len(sig))
     sig["rank"] = sig["score"].rank(ascending=False).astype(int)
     meta = {"generated": "demo", "data_through": str(dates[-1].date()), "n_tickers": len(TICKERS), "horizon_days": 21,
             "cost_bps": 10, "test_years": sorted(set(d.year for d in dates)), "macro_source": "synthetic",
@@ -154,23 +176,21 @@ MODELS = sorted(preds["model"].unique())
 
 # ----------------------------------------------------------------------------- sidebar
 st.sidebar.title("📈 Stock ML at Scale")
-page = st.sidebar.radio("Navigate", ["🏠 Overview", "💰 Backtest lab", "🎯 Signal quality", "🌦️ Market regimes",
-                                      "🔎 Stock screener", "🧪 Methodology"], label_visibility="collapsed")
+page = st.sidebar.radio("Project steps", STEPS)
 st.sidebar.divider()
-st.sidebar.markdown("**Experiment controls**")
-sel = st.sidebar.multiselect("Models", MODELS, default=MODELS)
-q = st.sidebar.select_slider("Long/short bucket", [0.05, 0.10, 0.20], value=0.10, format_func=lambda x: f"top/bottom {int(x * 100)}%")
-cost = st.sidebar.slider("One-way trading cost (bps)", 0, 50, int(meta.get("cost_bps", 10)))
-st.sidebar.caption("Changing these re-runs the backtest live from the walk-forward predictions.")
+sel = st.sidebar.multiselect("Models to show", MODELS, default=MODELS)
+cost = st.sidebar.slider("Trading cost per trade (bps)", 0, 50, int(meta.get("cost_bps", 10)),
+                         help="1 bp = 0.01 %. 10 bps means each buy or sell costs 0.10 % of its value.")
+st.sidebar.caption("The cost slider recomputes the backtest live from the saved predictions.")
 if not sel:
     st.warning("Select at least one model in the sidebar.")
     st.stop()
 
-# ----------------------------------------------------------------------------- derived (live, controlled by sidebar)
+# ----------------------------------------------------------------------------- derived numbers (live)
 BT, IC = {}, {}
 for m in sel:
     p = preds[preds["model"] == m]
-    b = long_short(p, q).copy()
+    b = long_short(p, Q).copy()
     b["net"] = b["gross"] - 2 * b["turnover"] * cost / 1e4
     BT[m], IC[m] = b, ic_by_date(p)
 spy = D["spy"].reindex(BT[sel[0]].index) if D["spy"] is not None else None
@@ -185,170 +205,101 @@ SUM = pd.DataFrame(rows).set_index("model")
 UNIV = perf(BT[sel[0]]["universe"])
 SPY = perf(spy) if spy is not None and spy.notna().sum() > 3 else None
 best = SUM["sharpe"].idxmax()
+R = SUM.loc[best]
 
-
-def style(fig, h=420):
-    fig.update_layout(template="plotly_dark", height=h, margin=dict(l=10, r=10, t=50, b=10),
-                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", legend=dict(orientation="h", y=-0.15))
-    return fig
-
-
-# ----------------------------------------------------------------------------- header
-st.markdown(f"""<div class="hero"><span class="badge">PySpark MLlib</span><span class="badge">Walk-forward validation</span>
-<span class="badge">K-means regimes</span><span class="badge">Streamlit</span>
-<h1>Stock Return Prediction at Scale</h1>
-<p>Can a big-data ML pipeline find a <b>tradable</b> edge in cross-sectional stock returns once we are strict about
-look-ahead bias, honest validation and trading costs?</p></div>""", unsafe_allow_html=True)
+st.title("Stock Return Prediction at Scale")
 if DEMO:
     st.markdown('<div class="demo">⚠️ <b>Demo mode: synthetic data.</b> No notebook export found in <code>./export</code>. '
-                'Every number below is simulated to showcase the interface. Run the notebook, copy its export files here, '
-                'and the app switches to your real results automatically.</div>', unsafe_allow_html=True)
+                'Every number is simulated to showcase the interface. Copy the notebook export files into '
+                '<code>./export</code> and the app switches to your real results.</div>', unsafe_allow_html=True)
+st.progress((STEPS.index(page) + 1) / len(STEPS), text=f"Step {STEPS.index(page) + 1} of {len(STEPS)}: {page[3:]}")
 
-# ============================================================================= OVERVIEW
-if page.startswith("🏠"):
-    c = st.columns(5)
-    c[0].metric("Stocks (universe)", meta.get("n_tickers", preds["ticker"].nunique()))
-    c[1].metric("Out-of-sample years", f"{len(meta.get('test_years', []))}")
-    c[2].metric(f"Best net Sharpe ({best})", f"{SUM.loc[best, 'sharpe']:.2f}")
-    c[3].metric("Mean IC (best)", f"{SUM.loc[best, 'mean_IC']:.3f}")
-    cur = D["current"]
-    c[4].metric("Current regime", cur["regime"].iloc[0] if cur is not None else "n/a")
+# ============================================================================= 1. QUESTION
+if page == STEPS[0]:
+    st.header("1. The question")
+    st.markdown("""
+**Can a machine-learning model predict which stocks will beat the others next month, well enough to make money
+after paying trading costs?**
 
-    st.subheader("How the pipeline works")
+Predicting stock prices is notoriously hard, so the project is built to be *strict*: we avoid using future information,
+we test only on data the model has never seen, and we charge realistic costs. The goal is an honest answer, not a flattering one.
+""")
+    c = st.columns(4)
+    c[0].metric("Stocks studied", meta.get("n_tickers", preds["ticker"].nunique()))
+    c[1].metric("Out-of-sample years", len(meta.get("test_years", [])))
+    c[2].metric(f"Best net Sharpe ({best})", f"{R['sharpe']:.2f}")
+    c[3].metric("Mean IC (best)", f"{R['mean_IC']:.3f}")
+    explain("Four headline numbers for this run.",
+            "*Stocks studied* = size of the universe. *Out-of-sample years* = years where models were tested on unseen data. "
+            "*Sharpe* = return per unit of risk after costs (above ~0.5 is notable). *IC* = how well predictions rank the stocks "
+            "(0.02-0.05 is already useful).",
+            f"{best} is the best model with a net Sharpe of {R['sharpe']:.2f} and a mean IC of {R['mean_IC']:.3f}.")
+
+    st.subheader("The pipeline in 8 steps")
     st.graphviz_chart("""digraph{rankdir=LR;bgcolor="transparent";node[shape=box,style="rounded,filled",fillcolor="#312e81",
     fontcolor=white,color="#818cf8",fontname=Helvetica];edge[color="#94a3b8"];
-    A[label="Yahoo Finance\\nS&P 500 prices"];B[label="FRED macro\\nVIX, yield curve"];C[label="Parquet\\nstorage"];
-    D[label="Spark window\\nfunctions\\n13 features"];E[label="Cross-sectional\\nz-scores"];F[label="Walk-forward\\nRidge / RF / GBT"];
-    G[label="Long-short\\nbacktest + costs"];H[label="Placebo +\\nK-means regimes"];I[label="This dashboard"];
-    A->C;B->C;C->D;D->E;E->F;F->G;G->H;H->I;}""")
+    A[label="1 Download\\nprices + macro"];B[label="2 Spark\\nfeatures"];C[label="3 Walk-forward\\ntraining"];
+    D[label="4 Backtest\\nlong-short"];E[label="5 Robustness\\nIC + placebo"];F[label="6 Market\\nregimes"];
+    G[label="7 Latest\\nscores"];H[label="8 Conclusions"];A->B->C->D->E->F->G->H;}""")
+    explain("The whole project as a left-to-right flow. Each box is one page of this app (use the sidebar).",
+            "Read it like a recipe: raw data becomes features, features train models, models are turned into a trading "
+            "strategy, and the strategy is then stress-tested.")
 
-    left, right = st.columns([3, 2])
-    with left:
-        st.subheader("Reading of the results")
-        r = SUM.loc[best]
-        st.markdown(f"""
-- **Signal:** {best} reaches a mean IC of **{r.mean_IC:.3f}** (t-stat **{r.IC_t:.1f}**). {"A t-stat above 2 means the signal is statistically distinguishable from zero." if r.IC_t > 2 else "A t-stat below 2 means we cannot rule out luck."}
-- **Costs matter:** gross Sharpe **{r.gross_sharpe:.2f}** becomes **{r.sharpe:.2f}** net of {cost} bps with {r.turnover:.0%} monthly turnover.
-- **Non-linear vs linear:** best model by net Sharpe is **{best}**; compare with Ridge in the Backtest lab.
-- **Try it:** drag the cost slider in the sidebar. The whole backtest recomputes live.""")
-    with right:
-        st.subheader("Why it is credible")
-        st.markdown("✅ No look-ahead (lags & trailing windows)\n\n✅ Trades at close of **t+1**\n\n✅ 45-day **embargo** between train & test\n\n"
-                    "✅ Regimes fitted on **training dates only**\n\n✅ **Placebo test** against 300 random portfolios\n\n✅ Costs charged on every rebalance")
+    with st.expander("📚 Glossary of terms used in this app"):
+        st.markdown("""
+- **Return**: percentage price change. **Excess return**: return of a stock minus the average stock that day.
+- **Long / short**: *long* = buy, bet the price rises. *Short* = sell borrowed shares, bet the price falls.
+- **Long-short portfolio**: buy the stocks the model likes most, short the ones it likes least. It aims to profit from the model's *ranking*, whatever the market does.
+- **Backtest**: replaying the strategy on past data to see what it would have earned.
+- **Sharpe ratio**: yearly return divided by yearly volatility. Higher = better reward for the risk taken.
+- **Drawdown**: fall from the previous peak. *Max drawdown* is the worst such fall.
+- **Turnover**: share of the portfolio replaced each month. High turnover means high trading costs.
+- **IC (Information Coefficient)**: rank correlation between predictions and what really happened. 0 = no skill.
+- **Walk-forward**: always train on the past and test on the future, then move forward one year.
+- **Embargo**: a 45-day gap between training and testing so overlapping 21-day returns cannot leak information.
+- **Market regime**: a type of market environment (Calm, Normal, Stress) found automatically by clustering.
+""")
 
-# ============================================================================= BACKTEST
-elif page.startswith("💰"):
-    st.subheader("Backtest lab: long top-decile, short bottom-decile, monthly rebalance")
-    d0, d1 = BT[sel[0]].index.min().to_pydatetime(), BT[sel[0]].index.max().to_pydatetime()
-    a, b_ = st.slider("Date range", d0, d1, (d0, d1))
-    fig, dd = go.Figure(), go.Figure()
-    for m in sel:
-        x = BT[m].loc[a:b_, "net"]
-        cum = (1 + x).cumprod()
-        fig.add_scatter(x=cum.index, y=cum, name=f"{m} (net)", line=dict(color=COLORS.get(m), width=2.5))
-        dd.add_scatter(x=cum.index, y=cum / cum.cummax() - 1, name=m, fill="tozeroy", line=dict(color=COLORS.get(m)))
-    u = (1 + BT[sel[0]].loc[a:b_, "universe"]).cumprod()
-    fig.add_scatter(x=u.index, y=u, name="Equal-weight universe", line=dict(color=COLORS["Universe"], dash="dot"))
-    if spy is not None:
-        s = (1 + spy.loc[a:b_]).cumprod()
-        fig.add_scatter(x=s.index, y=s, name="SPY", line=dict(color=COLORS["SPY"], dash="dash"))
-    st.plotly_chart(style(fig.update_layout(title="Growth of $1 (out-of-sample only)")), width="stretch")
-    c1, c2 = st.columns(2)
-    c1.plotly_chart(style(dd.update_layout(title="Drawdown"), 330), width="stretch")
-    roll = go.Figure()
-    for m in sel:
-        x = BT[m]["net"]
-        rs = x.rolling(12).mean() / x.rolling(12).std() * np.sqrt(PPY)
-        roll.add_scatter(x=rs.index, y=rs, name=m, line=dict(color=COLORS.get(m)))
-    roll.add_hline(y=0, line_color="gray")
-    c2.plotly_chart(style(roll.update_layout(title="Rolling 12-month Sharpe"), 330), width="stretch")
+# ============================================================================= 2. DATA & FEATURES
+elif page == STEPS[1]:
+    st.header("2. Data and features")
+    st.markdown("""
+**Data.** Daily prices of S&P 500 stocks from Yahoo Finance (adjusted for splits and dividends) plus macro indicators from FRED
+(VIX fear index, yield curve). Everything is stored as Parquet, a compact format that Spark reads very fast.
 
-    tab = SUM[["ann_return", "ann_vol", "sharpe", "gross_sharpe", "max_drawdown", "hit_rate", "turnover"]].copy()
-    for name, s in [("Equal-weight universe", UNIV), ("SPY buy&hold", SPY)]:
-        if s:
-            tab.loc[name] = [s["ann_return"], s["ann_vol"], s["sharpe"], np.nan, s["max_drawdown"], s["hit_rate"], np.nan]
-    st.dataframe(tab.style.format("{:.2%}", subset=["ann_return", "ann_vol", "max_drawdown", "hit_rate", "turnover"])
-                 .format("{:.2f}", subset=["sharpe", "gross_sharpe"]).background_gradient(subset=["sharpe"], cmap="RdYlGn"),
-                 width="stretch")
-    st.caption(f"Net of {cost} bps one-way cost, charged on the share of each leg replaced each month.")
+**Features.** A model cannot read raw prices, so with **PySpark window functions** we turn each stock's history into
+13 numbers per day that describe its momentum, risk, trend and liquidity.
+""")
+    info = pd.DataFrame({"Item": ["Stocks in universe", "Prediction horizon", "Test years", "Data through", "Macro source"],
+                         "Value": [meta.get("n_tickers", "?"), f"{meta.get('horizon_days', 21)} trading days (about 1 month)",
+                                   f"{min(meta.get('test_years', [0]))} to {max(meta.get('test_years', [0]))}" if meta.get("test_years") else "?",
+                                   meta.get("data_through", "?"), meta.get("macro_source", "FRED")]}).astype(str)
+    st.table(info.set_index("Item"))
+    explain("The key facts of the dataset used in this run.",
+            "Read it as the project's ID card: how many stocks, how far ahead we predict, and which years are used for testing.")
 
-# ============================================================================= SIGNAL QUALITY
-elif page.startswith("🎯"):
-    st.subheader("Is there a signal? Information Coefficient (IC)")
-    st.markdown("IC = Spearman rank correlation between predicted and realised returns on each rebalance date. **0.02–0.05 is already useful.**")
-    c1, c2 = st.columns(2)
-    yr = pd.DataFrame({m: IC[m].groupby(IC[m].index.year).mean() for m in sel})
-    f1 = px.bar(yr, barmode="group", color_discrete_map=COLORS, title="Mean IC by test year (is it stable?)")
-    c1.plotly_chart(style(f1.update_layout(xaxis_title="", yaxis_title="IC")), width="stretch")
-    f2 = go.Figure()
-    for m in sel:
-        f2.add_scatter(x=IC[m].index, y=IC[m].fillna(0).cumsum(), name=m, line=dict(color=COLORS.get(m)))
-    c2.plotly_chart(style(f2.update_layout(title="Cumulative IC (a steady upward slope = consistent signal)")), width="stretch")
-    st.dataframe(SUM[["mean_IC", "ICIR", "IC_t"]].style.format("{:.3f}"), width="stretch")
+    st.subheader("The 13 features")
+    st.table(FEAT_TABLE.set_index("Feature"))
+    explain("Every input the models receive, grouped by family.",
+            "Each row is one feature (or a small group). *Family* tells you what kind of information it carries. "
+            "All features use only data up to day *t*, never the future.")
 
-    st.subheader("Placebo test: could this be luck?")
-    null = placebo(preds[preds["model"] == sel[0]], q)
-    f3 = go.Figure(go.Histogram(x=null, nbinsx=30, marker_color="#475569", name="300 random portfolios"))
-    for m in sel:
-        g = SUM.loc[m, "gross_sharpe"]
-        f3.add_vline(x=g, line_width=3, line_color=COLORS.get(m), annotation_text=f"{m} p≈{(null >= g).mean():.3f}")
-    st.plotly_chart(style(f3.update_layout(title="Gross Sharpe of random portfolios vs. our models", xaxis_title="Sharpe")), width="stretch")
-    st.caption("p-value = share of random portfolios that did at least as well as the model.")
+    st.subheader("Two preparation tricks")
+    st.markdown("""
+- **Cross-sectional z-scores.** Each feature is converted to *how the stock compares with the other stocks on the same day*
+  (0 = average, +2 = much higher than peers). This stops the model from just learning the overall market level and makes it focus on **which stock is better than its peers**.
+- **No look-ahead.** Trailing windows and `lag()` only; macro data is delayed by one day (publication delay);
+  trades happen at the close of the day *after* the signal.
+""")
 
-# ============================================================================= REGIMES
-elif page.startswith("🌦️"):
-    st.subheader("Does the strategy depend on the market regime?")
-    st.markdown("K-means (k=3) on VIX, yield-curve slope, average stock volatility and average 1-month return, **fitted on training dates only**. "
-                "Clusters are named by volatility: lowest = Calm, highest = Stress.")
-    reg = D["regimes"]
-    if reg is None:
-        st.info("regimes.csv not found in ./export")
-    else:
-        if D["current"] is not None:
-            st.success(f"Current market regime: **{D['current']['regime'].iloc[0]}**")
-        order = ["Calm", "Normal", "Stress"]
-        res = {}
-        for m in sel:
-            x = pd.merge_asof(BT[m].reset_index()[["date", "net"]].sort_values("date"), reg.sort_values("date"), on="date")
-            res[m] = x.groupby("regime")["net"].agg(["mean", "std", "count"])
-        mean = pd.DataFrame({m: res[m]["mean"] for m in sel}).reindex(order)
-        f = px.bar(mean, barmode="group", color_discrete_map=COLORS, title="Average net monthly long-short return by regime")
-        f.add_hline(y=0, line_color="gray")
-        c1, c2 = st.columns(2)
-        c1.plotly_chart(style(f.update_layout(yaxis_tickformat=".1%", xaxis_title="")), width="stretch")
-        t = reg.copy()
-        t["y"] = t["regime"].map({k: i for i, k in enumerate(order)})
-        f2 = px.scatter(t, x="date", y="regime", color="regime", category_orders={"regime": order},
-                        color_discrete_map={"Calm": "#34d399", "Normal": "#60a5fa", "Stress": "#f87171"}, title="Regime timeline (test period)")
-        c2.plotly_chart(style(f2.update_layout(showlegend=False, yaxis_title="")), width="stretch")
-        st.dataframe(pd.concat(res, axis=1).reindex(order).style.format("{:.3f}", na_rep="-"), width="stretch")
-
-# ============================================================================= SCREENER
-elif page.startswith("🔎"):
-    st.subheader("Live stock screener: latest model scores")
-    sg = D["signals"]
-    if sg is None:
-        st.info("signals_latest.csv not found in ./export")
-    else:
-        st.caption(f"Final GBT trained on all labelled data. Data through **{meta.get('data_through', '?')}**. Rank 1 = highest predicted excess return.")
-        n = st.slider("Show top / bottom N", 5, 25, 10)
-        c1, c2 = st.columns(2)
-        top, bot = sg.nsmallest(n, "rank"), sg.nlargest(n, "rank")
-        c1.plotly_chart(style(px.bar(top, x="score", y="ticker", orientation="h", title=f"Top {n} (long candidates)",
-                                      color_discrete_sequence=["#34d399"]).update_yaxes(autorange="reversed"), 380), width="stretch")
-        c2.plotly_chart(style(px.bar(bot, x="score", y="ticker", orientation="h", title=f"Bottom {n} (short candidates)",
-                                      color_discrete_sequence=["#f87171"]), 380), width="stretch")
-        feat = st.selectbox("Explore a feature against the model score", [f for f in FEATS if f in sg.columns])
-        st.plotly_chart(style(px.scatter(sg, x=feat, y="score", hover_name="ticker", color="score", color_continuous_scale="RdYlGn",
-                                         trendline="ols" if len(sg) > 5 else None)), width="stretch")
-        txt = st.text_input("Search ticker")
-        view = sg[sg["ticker"].str.contains(txt.upper())] if txt else sg
-        st.dataframe(view, width="stretch", hide_index=True)
-        st.download_button("Download signals (CSV)", sg.to_csv(index=False), "signals_latest.csv")
-
-# ============================================================================= METHODOLOGY
-else:
-    st.subheader("Walk-forward validation: never train on the future")
+# ============================================================================= 3. TRAINING
+elif page == STEPS[2]:
+    st.header("3. Training the models (walk-forward)")
+    st.markdown("""
+**Why not a random train/test split?** Random splits mix future days into training, so the model "sees the future" and results look
+unrealistically good. Instead, for each test year we train **only on the past**, test on that year, then roll forward and retrain,
+exactly like a real strategy would operate.
+""")
     years = meta.get("test_years") or sorted(preds["year"].unique())
     seg = []
     for y in years:
@@ -359,21 +310,204 @@ else:
                 dict(Year=str(y), Phase="Test", Start=te, End=pd.Timestamp(f"{y + 1}-01-01"))]
     f = px.timeline(pd.DataFrame(seg), x_start="Start", x_end="End", y="Year", color="Phase",
                     color_discrete_map={"Train": "#6366f1", "Embargo (45d)": "#f59e0b", "Test": "#10b981"})
-    st.plotly_chart(style(f.update_yaxes(autorange="reversed"), 420), width="stretch")
-    st.caption("Each year the models are retrained on the past only; the embargo stops overlapping 21-day labels from leaking.")
+    f.update_yaxes(autorange="reversed")
+    show(f, 420)
+    explain("One row per test year. Purple = data the model learns from, orange = the 45-day safety gap, green = the year it is tested on.",
+            "Look at any row: purple always ends **before** green begins. The model never trains on anything after the period it is judged on. "
+            "As you go down the rows, the purple bar grows because the model gets more history each year.",
+            f"{len(years)} walk-forward folds, so each model was trained {len(years)} separate times.")
 
-    if D["imp"] is not None:
+    st.subheader("The three models compared")
+    st.table(pd.DataFrame({"Model": list(MODEL_DOC.keys()), "How it works": list(MODEL_DOC.values())}).set_index("Model"))
+    explain("The three algorithms from Spark MLlib.",
+            "They all do the same job: take the 13 features of a stock and predict its excess return over the next 21 days. "
+            "Ridge is simple and linear; Random Forest and GBT can learn complex patterns but risk memorising noise, "
+            "so we keep their trees shallow.")
+
+# ============================================================================= 4. BACKTEST
+elif page == STEPS[3]:
+    st.header("4. Backtest: would the predictions have made money?")
+    st.markdown(f"""
+Each month we **rank all stocks by predicted return**, **buy the top 10 %** and **short the bottom 10 %**, equally weighted,
+and hold for one month. Every trade pays **{cost} bps** in costs. All results are on test years only (never seen in training).
+""")
+    fig, dd = go.Figure(), go.Figure()
+    for m in sel:
+        cum = (1 + BT[m]["net"]).cumprod()
+        fig.add_scatter(x=cum.index, y=cum, name=f"{m} (net)", line=dict(color=COLORS.get(m), width=2.5))
+        dd.add_scatter(x=cum.index, y=cum / cum.cummax() - 1, name=m, fill="tozeroy", line=dict(color=COLORS.get(m)))
+    u = (1 + BT[sel[0]]["universe"]).cumprod()
+    fig.add_scatter(x=u.index, y=u, name="Average stock (equal-weight)", line=dict(color=COLORS["Universe"], dash="dot"))
+    if spy is not None:
+        s = (1 + spy).cumprod()
+        fig.add_scatter(x=s.index, y=s, name="SPY (S&P 500 fund)", line=dict(color=COLORS["SPY"], dash="dash"))
+    show(fig.update_layout(title="Growth of $1 invested"), 420)
+    explain("What $1 would have become by following each strategy, after costs, versus simply holding the average stock "
+            + ("or the S&P 500 fund (SPY)." if spy is not None else "."),
+            "A line going up and to the right is good. Compare each model with the dotted/dashed benchmarks: "
+            "a model is only useful if it clearly ends above them with a smooth path.",
+            f"{best} ends at ${(1 + BT[best]['net']).cumprod().iloc[-1]:.2f} per $1 "
+            f"(average stock: ${u.iloc[-1]:.2f}).")
+
+    show(dd.update_layout(title="Drawdown (fall from previous peak)", yaxis_tickformat=".0%"), 330)
+    explain("How far each strategy was below its own best level at every point in time.",
+            "0 % means a new high. The deeper and longer a dip, the more painful it would have been to hold the strategy.",
+            f"{best}'s worst fall was {SUM.loc[best, 'max_drawdown']:.0%}.")
+
+    tab = SUM[["ann_return", "ann_vol", "sharpe", "gross_sharpe", "max_drawdown", "hit_rate", "turnover"]].copy()
+    for name, s_ in [("Average stock", UNIV), ("SPY buy & hold", SPY)]:
+        if s_:
+            tab.loc[name] = [s_["ann_return"], s_["ann_vol"], s_["sharpe"], np.nan, s_["max_drawdown"], s_["hit_rate"], np.nan]
+    tab.columns = ["Yearly return", "Yearly risk", "Sharpe (after costs)", "Sharpe (before costs)", "Worst drop",
+                   "Winning months", "Turnover / month"]
+    st.dataframe(tab.style.format("{:.1%}", subset=["Yearly return", "Yearly risk", "Worst drop", "Winning months", "Turnover / month"], na_rep="-")
+                 .format("{:.2f}", subset=["Sharpe (after costs)", "Sharpe (before costs)"], na_rep="-")
+                 .background_gradient(subset=["Sharpe (after costs)"], cmap="RdYlGn"), width="stretch")
+    explain("One summary line per strategy.",
+            "*Yearly return* = average gain per year. *Yearly risk* = how bumpy it is. *Sharpe* = return divided by risk (higher is better). "
+            "*Before vs after costs* shows how much trading fees eat. *Worst drop* = max drawdown. *Winning months* = share of months with a profit. "
+            "*Turnover* = share of the portfolio replaced each month.",
+            f"Costs reduce {best}'s Sharpe from {R['gross_sharpe']:.2f} to {R['sharpe']:.2f}, with {R['turnover']:.0%} of the portfolio traded monthly. "
+            "Try moving the cost slider in the sidebar.")
+
+# ============================================================================= 5. IS IT REAL
+elif page == STEPS[4]:
+    st.header("5. Is the signal real or just luck?")
+    st.markdown("A good backtest can be luck. Three checks: the **IC** (does the ranking correlate with reality?), "
+                "a **placebo test** (can random portfolios do as well?), and **feature importance** (what is the model using?).")
+
+    st.subheader("5.1 Information Coefficient (IC)")
+    yr = pd.DataFrame({m: IC[m].groupby(IC[m].index.year).mean() for m in sel})
+    f1 = px.bar(yr, barmode="group", color_discrete_map=COLORS, title="Average IC per year")
+    show(f1.update_layout(xaxis_title="", yaxis_title="IC"), 350)
+    explain("Each month, the rank correlation between the model's predictions and the returns that actually happened; averaged by year.",
+            "Above 0 means the model's ranking pointed in the right direction. 0.02-0.05 is already useful in finance. "
+            "What matters is **consistency**: mostly positive bars across years is more convincing than one huge year.",
+            f"{(yr[best] > 0).sum()} of {len(yr)} years have a positive IC for {best}.")
+    st.dataframe(SUM[["mean_IC", "ICIR", "IC_t"]].rename(columns={"mean_IC": "Mean IC", "ICIR": "IC consistency (ICIR)", "IC_t": "t-statistic"})
+                 .style.format("{:.3f}"), width="stretch")
+    explain("Summary of the IC per model.",
+            "*Mean IC* = average skill. *ICIR* = mean IC divided by its variation (stability). "
+            "*t-statistic* = is the skill distinguishable from zero? Above about 2 suggests it is not just luck.",
+            f"{best}: t = {R['IC_t']:.1f}. " + ("Above 2, so the signal looks statistically real." if R["IC_t"] > 2
+                                                 else "Below 2, so luck cannot be ruled out."))
+
+    st.subheader("5.2 Placebo test")
+    null = placebo(preds[preds["model"] == sel[0]], Q)
+    f3 = go.Figure(go.Histogram(x=null, nbinsx=30, marker_color="#475569", name="300 random portfolios"))
+    for m in sel:
+        g = SUM.loc[m, "gross_sharpe"]
+        f3.add_vline(x=g, line_width=3, line_color=COLORS.get(m), annotation_text=f"{m} p={(null >= g).mean():.3f}")
+    show(f3.update_layout(title="Sharpe of 300 random portfolios vs our models", xaxis_title="Sharpe (before costs)", yaxis_title="Count"), 380)
+    pb = (null >= SUM.loc[best, "gross_sharpe"]).mean()
+    explain("We built 300 portfolios that pick stocks **at random** (same dates, same size) and computed their Sharpe. "
+            "The grey bars show what pure luck produces; the coloured lines are our real models.",
+            "If a model's line sits far to the right of the grey bars, luck rarely does that well. "
+            "The *p* value is the share of random portfolios that did at least as well: below 0.05 is the usual bar for 'unlikely to be luck'.",
+            f"{best}: p = {pb:.3f}. " + ("Very few random portfolios match it." if pb < 0.05 else "Random portfolios often match it, so be careful."))
+
+    st.subheader("5.3 What does the model use?")
+    if D["imp"] is None:
+        st.info("feature_importance.csv not found in ./export")
+    else:
         imp = D["imp"].copy()
         imp.index = [i.replace("_cs", "") for i in imp.index]
         f = px.bar(imp.sort_values(imp.columns[0]), orientation="h", barmode="group", color_discrete_map=COLORS,
-                   title="Average feature importance across folds")
-        st.plotly_chart(style(f, 520), width="stretch")
-    with st.expander("Feature dictionary (computed with Spark window functions)", expanded=True):
-        st.table(pd.DataFrame({"Feature": FEAT_DOC.keys(), "Meaning": FEAT_DOC.values()}))
+                   title="Feature importance (average over all folds)")
+        show(f.update_layout(xaxis_title="Importance", yaxis_title=""), 480)
+        explain("How much each feature contributed to the tree models' decisions (Ridge has no such measure).",
+                "A longer bar means the model relied on that feature more. Importances add up to 1. "
+                "If a few features dominate, the model is mostly built on those ideas (see the feature table in step 2).",
+                f"Most important for {imp.columns[0]}: **{imp[imp.columns[0]].idxmax()}**.")
+
+# ============================================================================= 6. REGIMES
+elif page == STEPS[5]:
+    st.header("6. Does it depend on the market regime?")
+    st.markdown("A strategy can work in calm markets and fail in crises. We let **K-means clustering (k=3)** group the days using "
+                "the VIX, the yield-curve slope, average stock volatility and average 1-month return. It is **fitted on training dates only**. "
+                "Clusters are named by volatility: lowest = *Calm*, highest = *Stress*.")
+    reg = D["regimes"]
+    if reg is None:
+        st.info("regimes.csv not found in ./export")
+    else:
+        if D["current"] is not None:
+            st.success(f"Current market regime: **{D['current']['regime'].iloc[0]}**")
+        res = {}
+        for m in sel:
+            x = pd.merge_asof(BT[m].reset_index()[["date", "net"]].sort_values("date"), reg.sort_values("date"), on="date")
+            res[m] = x.groupby("regime")["net"].agg(["mean", "count"])
+        mean = pd.DataFrame({m: res[m]["mean"] for m in sel}).reindex(ORDER)
+        f = px.bar(mean, barmode="group", color_discrete_map=COLORS, title="Average monthly return of the strategy, by regime")
+        f.add_hline(y=0, line_color="gray")
+        show(f.update_layout(yaxis_tickformat=".1%", xaxis_title="", yaxis_title="Avg monthly return (after costs)"), 380)
+        bm = mean[best].dropna()
+        explain("Average monthly profit of the long-short strategy during each type of market.",
+                "Bars above 0 = the strategy earned money in that regime, below 0 = it lost. "
+                "If bars differ a lot, the strategy is regime-dependent and you would want to know today's regime (shown above).",
+                f"For {best}, the best regime was **{bm.idxmax()}** ({bm.max():.2%} per month) and the worst **{bm.idxmin()}** ({bm.min():.2%}).")
+
+        t = reg.copy()
+        f2 = px.scatter(t, x="date", y="regime", color="regime", category_orders={"regime": ORDER},
+                        color_discrete_map=REGIME_COLORS, title="Which regime was each month in?")
+        show(f2.update_layout(showlegend=False, yaxis_title="", xaxis_title=""), 300)
+        explain("The regime assigned to every test month.",
+                "Each dot is one month. Clusters of dots on 'Stress' mark crisis periods (for example 2020 and 2022 in real data).")
+
+        cnt = res[sel[0]]["count"].reindex(ORDER).rename("Months")
+        tbl = pd.concat([mean.add_suffix(" (avg monthly return)"), cnt], axis=1)
+        st.dataframe(tbl.style.format("{:.2%}", subset=tbl.columns[:-1], na_rep="-").format("{:.0f}", subset=["Months"], na_rep="-"),
+                     width="stretch")
+        explain("The numbers behind the bar chart plus how many months fall in each regime.",
+                "A regime with very few months gives a noisy average, so do not over-interpret it.")
+
+# ============================================================================= 7. LATEST SCORES
+elif page == STEPS[6]:
+    st.header("7. Latest stock scores (the live signal)")
+    sg = D["signals"]
+    if sg is None:
+        st.info("signals_latest.csv not found in ./export")
+    else:
+        st.markdown(f"After the research is done, a final **GBT** is trained on all labelled data and scores every stock on the latest date "
+                    f"(data through **{meta.get('data_through', '?')}**). **Rank 1 = highest predicted excess return.**")
+        n = st.slider("How many stocks at each end", 5, 25, 10)
+        top, bot = sg.nsmallest(n, "rank"), sg.nlargest(n, "rank")
+        c1, c2 = st.columns(2)
+        with c1:
+            show(px.bar(top, x="score", y="ticker", orientation="h", title=f"Top {n}: long candidates",
+                        color_discrete_sequence=["#34d399"]).update_yaxes(autorange="reversed"), 380)
+        with c2:
+            show(px.bar(bot, x="score", y="ticker", orientation="h", title=f"Bottom {n}: short candidates",
+                        color_discrete_sequence=["#f87171"]), 380)
+        explain("The stocks the model likes most (left) and least (right) right now.",
+                "The *score* is the predicted excess return versus the average stock over the next ~21 days. "
+                "Left = the stocks the strategy would buy, right = the stocks it would short.")
+        txt = st.text_input("Search a ticker")
+        view = sg[sg["ticker"].str.contains(txt.upper())] if txt else sg
+        st.dataframe(view, width="stretch", hide_index=True)
+        explain("The full list of stocks with their score, rank and key features.",
+                "Use the search box to find a stock. Sort by clicking any column header.")
+        st.download_button("Download signals (CSV)", sg.to_csv(index=False), "signals_latest.csv")
+
+# ============================================================================= 8. CONCLUSIONS
+else:
+    st.header("8. Conclusions and limits")
+    null = placebo(preds[preds["model"] == sel[0]], Q)
+    pb = (null >= R["gross_sharpe"]).mean()
+    lin = SUM.loc["Ridge"] if "Ridge" in SUM.index else None
+    st.subheader("Answers to the research questions (for the current settings)")
+    st.markdown(f"""
+1. **Is there signal?** {best} has a mean IC of **{R['mean_IC']:.3f}** with t-stat **{R['IC_t']:.1f}**. {"This is statistically distinguishable from zero." if R['IC_t'] > 2 else "Luck cannot be ruled out."}
+2. **Does it survive costs?** Sharpe goes from **{R['gross_sharpe']:.2f}** (before costs) to **{R['sharpe']:.2f}** (after {cost} bps), with **{R['turnover']:.0%}** monthly turnover.
+3. **Do non-linear models help?** {f"Ridge net Sharpe is **{lin['sharpe']:.2f}** versus **{R['sharpe']:.2f}** for {best}." if lin is not None and best != "Ridge" else "Compare Ridge with the tree models in step 4."}
+4. **Is it robust?** Placebo p-value for {best}: **{pb:.3f}**. See step 6 for the regime breakdown and step 5.3 for the features used.
+5. **When does it fail?** Check the regime chart in step 6: bars below zero show the market conditions where the strategy loses money.
+""")
+    explain("Plain-language answers generated from the numbers in this run.",
+            "They update when you change the models or the cost slider in the sidebar.")
     c1, c2 = st.columns(2)
-    c1.markdown("#### Leakage checklist\n- Trailing windows and `lag()` only\n- Macro data shifted 1 day (publication delay)\n- Trade at close of *t+1*\n"
-                "- Cross-sectional z-scores use same-day data only\n- Walk-forward splits + 45-day embargo\n- Regimes fitted on training dates only\n- Costs on every rebalance")
-    c2.markdown("#### Limitations (stated honestly)\n- **Survivorship bias:** today's S&P 500 members only\n- Flat 10 bps costs, no market impact, free shorting\n"
-                "- One universe and period (large US stocks)\n- Overlap handled by embargo, not purged CV\n\n"
-                "#### Stack\nPySpark · MLlib (Ridge, RF, GBT, K-means) · Parquet · FRED · yfinance · Streamlit · Plotly")
+    c1.markdown("#### Leakage checklist (what keeps the test honest)\n- Trailing windows and `lag()` only\n- Macro data delayed 1 day\n- Trade at close of *t+1*\n"
+                "- Z-scores use same-day data only\n- Walk-forward splits with a 45-day embargo\n- Regimes fitted on training dates only\n- Costs charged on every rebalance")
+    c2.markdown("#### Limitations (stated honestly)\n- **Survivorship bias:** only today's S&P 500 members\n- Flat costs, no market impact, free shorting\n"
+                "- One universe and period (large US stocks)\n- Overlapping labels handled by embargo, not purged CV")
+    st.markdown("**Stack:** PySpark, MLlib (Ridge, Random Forest, GBT, K-means), Parquet, FRED, yfinance, Streamlit, Plotly")
     st.warning(meta.get("disclaimer", "Research project. Not investment advice."))
