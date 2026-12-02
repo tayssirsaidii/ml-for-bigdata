@@ -263,7 +263,7 @@ R = SUM.loc[best]
 
 st.title("Stock Return Prediction at Scale")
 if DEMO:
-    st.markdown('<div class="demo">⚠️ <b>Demo mode: synthetic data.</b> No notebook export found in <code>./export</code>. '
+    st.markdown('<div class="demo"> <b>Demo mode: synthetic data.</b> No notebook export found in <code>./export</code>. '
                 'Every number is simulated to showcase the interface. Copy the notebook export files into '
                 '<code>./export</code> and the app switches to your real results.</div>', unsafe_allow_html=True)
 st.progress((PI + 1) / len(STEPS), text=f"Step {PI + 1} of {len(STEPS)}: {page[3:]}")
@@ -325,7 +325,7 @@ work, and writes **small files** to `./export`. This Streamlit app only reads th
             "Read across a row: the step, the Spark functions used, and why. Step 5 deliberately uses no Spark: once the predictions are "
             "collected they are tiny, and distributing tiny data would only add overhead.")
 
-    with st.expander("📚 Glossary of terms used in this app"):
+    with st.expander(" Glossary of terms used in this app"):
         st.markdown("""
 - **Return**: percentage price change. **Excess return**: return of a stock minus the average stock that day.
 - **Long / short**: *long* = buy, bet the price rises. *Short* = sell borrowed shares, bet the price falls.
