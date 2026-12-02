@@ -4,7 +4,7 @@ Reads the files exported by the PySpark notebook (section 7) from ./export.
 If they are missing, it runs on clearly-labelled SYNTHETIC demo data so the app always works.
 
 The app follows the project in order (1 -> 9). Every chart and table has a short
-"What it shows / How to read it / In this run" box, and every step has a box explaining
+"What it shows / Reading" box, and every step that runs Spark has a box explaining
 how PySpark is used in it.
 """
 import json
@@ -61,12 +61,9 @@ div[data-testid="stMetric"]{background:rgba(148,163,184,.10);padding:.8rem 1rem;
 
 
 # ----------------------------------------------------------------------------- small UI helpers
-def explain(what, read, here=None):
-    """Standard explanation box shown under every chart / table."""
-    txt = f"**What it shows.** {what}\n\n**How to read it.** {read}"
-    if here:
-        txt += f"\n\n**In this run.** {here}"
-    st.info(txt)
+def explain(what, reading):
+    """Box under every chart / table: what it shows, then a short reading of the result."""
+    st.info(f"**What it shows.** {what}\n\n**Reading.** {reading}")
 
 
 def spark_box(how, why, code=None):
@@ -284,11 +281,9 @@ we test only on data the model has never seen, and we charge realistic costs. Th
     c[1].metric("Out-of-sample years", len(meta.get("test_years", [])))
     c[2].metric(f"Best net Sharpe ({best})", f"{R['sharpe']:.2f}")
     c[3].metric("Mean IC (best)", f"{R['mean_IC']:.3f}")
-    explain("Four headline numbers for this run.",
-            "*Stocks studied* = size of the universe. *Out-of-sample years* = years where models were tested on unseen data. "
-            "*Sharpe* = return per unit of risk after costs (above ~0.5 is notable). *IC* = how well predictions rank the stocks "
-            "(0.02-0.05 is already useful).",
-            f"{best} is the best model with a net Sharpe of {R['sharpe']:.2f} and a mean IC of {R['mean_IC']:.3f}.")
+    ic_note = "above" if R['mean_IC'] >= 0.02 else "below"
+    explain("Four headline numbers: the size of the universe, the number of out-of-sample test years, the best net Sharpe (return per unit of risk after costs) and the best mean IC (how well predictions rank stocks).",
+            f"{best} is the best model, with a net Sharpe of {R['sharpe']:.2f} and a mean IC of {R['mean_IC']:.3f}, {ic_note} the 0.02 level usually considered a usable signal.")
 
     st.subheader("The pipeline in 9 steps")
     st.graphviz_chart("""digraph{rankdir=LR;bgcolor="transparent";node[shape=box,style="rounded,filled",fillcolor="#312e81",
@@ -296,9 +291,8 @@ we test only on data the model has never seen, and we charge realistic costs. Th
     A[label="2 Spark\\nfeatures"];B[label="3 Data\\nexploration"];C[label="4 Walk-forward\\ntraining"];
     D[label="5 Backtest\\nlong-short"];E[label="6 Robustness\\nIC + placebo"];F[label="7 Market\\nregimes"];
     G[label="8 Latest\\nscores"];H[label="9 Conclusions"];A->B->C->D->E->F->G->H;}""")
-    explain("The project as a left-to-right flow (step 1 is this page). Each box is one page of this app; use the sidebar to move.",
-            "Read it like a recipe: raw data becomes features, features are explored, models are trained, predictions become a "
-            "trading strategy, and the strategy is stress-tested.")
+    explain("The project as a left-to-right flow (step 1 is this page); each box is one page of this app.",
+            "The project moves from data (steps 2 and 3) to modelling (step 4), then to evaluation (steps 5, 6 and 7), the live scores (step 8) and the conclusions (step 9).")
 
     spark_box(
         """Spark runs **offline in the notebook** and does all the heavy work: reading and cleaning prices, building features, training the models and
@@ -328,10 +322,9 @@ because Spark and Java are too heavy for free web hosting.""",
         ("8. Latest scores", "`fit` and `transform` of a final GBT",
          "Same model code and feature vector as training, on all labelled rows"),
     ], columns=["Step", "Spark tools", "Why Spark here"]).set_index("Step"))
-    explain("A map of the steps that use Spark, which Spark tools they rely on, and the reason for using it there.",
-            "Read across a row: the step, the Spark functions used, and the justification. Steps 5, 6 and 9 do not run Spark. "
-            "They work on small tables produced by Spark (a few thousand rows of predictions), where pandas is faster and simpler. "
-            "The feature importance chart in step 6 is read from the Spark models trained in step 4.")
+    explain("The steps that use Spark, the Spark tools they rely on, and the reason for using it there.",
+            "Spark carries the data-heavy stages (features, exploration, training) and is reused for the regimes and the final scores. "
+            "Steps 5, 6 and 9 work on small tables of predictions, so they run in pandas. The feature importance chart in step 6 is read from the Spark models trained in step 4.")
 
     with st.expander("Glossary of terms used in this app"):
         st.markdown("""
@@ -395,14 +388,15 @@ df = df.withColumn("ret_21_cs", F.greatest(F.lit(-3.0), F.least(F.lit(3.0), (F.c
                                    f"{min(meta.get('test_years', [0]))} to {max(meta.get('test_years', [0]))}" if meta.get("test_years") else "?",
                                    meta.get("data_through", "?"), meta.get("macro_source", "FRED")]}).astype(str)
     st.table(info.set_index("Item"))
+    yrs = meta.get("test_years") or []
+    ytxt = f"{min(yrs)} to {max(yrs)}" if yrs else "unknown years"
     explain("The key facts of the dataset used in this run.",
-            "Read it as the project's ID card: how many stocks, how far ahead we predict, and which years are used for testing.")
+            f"The universe has {meta.get('n_tickers', '?')} stocks, the target is the return over the next {meta.get('horizon_days', 21)} trading days, and the models are tested on {ytxt}.")
 
     st.subheader("The features")
     st.table(FEAT_TABLE.set_index("Feature"))
     explain("Every input the models receive, grouped by family.",
-            "Each row is one feature (or a small group). *Family* tells you what kind of information it carries. "
-            "All features use only data up to day *t*, never the future.")
+            "The stock features cover momentum, risk, trend, buying pressure and liquidity, and four macro variables describe the market as a whole. Every feature uses data up to day t only.")
 
     st.subheader("Two preparation tricks")
     st.markdown("""
@@ -451,9 +445,9 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
         c[1].metric("Stocks", ov["n_tickers"])
         c[2].metric("Model features", ov["n_features"])
         c[3].metric("Period", f"{str(ov['date_min'])[:4]} - {str(ov['date_max'])[:4]}")
+        per_stock_rows = ov['feature_rows'] / max(ov['n_tickers'], 1)
         explain("The size of the full prepared dataset, before any train/test sampling.",
-                "*Rows* = one per stock per trading day. *Model features* = the 13 normalised features plus 4 macro variables.",
-                f"{ov['feature_rows']:,} rows covering {ov['n_tickers']} stocks from {ov['date_min']} to {ov['date_max']}.")
+                f"{ov['feature_rows']:,} stock-day rows covering {ov['n_tickers']} stocks from {ov['date_min']} to {ov['date_max']}, about {per_stock_rows:,.0f} rows per stock.")
 
         st.subheader("3.1 How the data shrinks through the Spark pipeline")
         stages = pd.DataFrame({
@@ -464,10 +458,11 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
                                "Kept rows whose 21-day future return is known"],
             "Rows": [ov["price_rows"], ov["feature_rows"], ov["model_rows"], ov["labelled_rows"]]})
         st.dataframe(stages.style.format({"Rows": "{:,}"}), width="stretch", hide_index=True)
+        keep = ov['model_rows'] / ov['feature_rows']
+        warm = 1 - ov['feature_rows'] / ov['price_rows']
         explain("The number of rows after each Spark stage.",
-                "Read top to bottom. The first drop comes from the warm-up (a stock needs ~1 year of history before its features exist). "
-                "The big drop comes from sampling: 21-day targets of neighbouring days are almost identical, so we keep every 10th or 21st day.",
-                f"We go from {ov['price_rows']:,} price rows to {ov['labelled_rows']:,} labelled modelling rows.")
+                f"The feature table is {warm:.1%} smaller than the cleaned prices, because each stock needs about a year of history before its features exist. "
+                f"Sampling keeps {keep:.0%} of the feature rows, and {ov['labelled_rows']:,} of them have a known 21-day target.")
 
         st.subheader("3.2 Missing values")
         ms = eda["missing"].copy()
@@ -475,10 +470,11 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
         st.dataframe(ms.sort_values("Missing values", ascending=False).style.format({"Missing values": "{:,}", "Percentage": "{:.2f}%"}),
                      width="stretch", hide_index=True, height=300)
         n_bad = int((ms[ms["Column"] != "fwd_excess"]["Missing values"] > 0).sum())
+        tg = ms[ms["Column"] == "fwd_excess"]
+        tg_txt = (f" The target is empty for {int(tg['Missing values'].iloc[0]):,} rows ({tg['Percentage'].iloc[0]:.2f}%): the latest days, whose future return is not known yet, kept on purpose to score the latest date."
+                  if len(tg) else "")
         explain("How many values are empty in each model column.",
-                "Zero everywhere is the goal. The target `fwd_excess` is expected to be empty for the most recent ~22 days, because their "
-                "future is not known yet. Those rows are kept on purpose to score the latest date (step 8).",
-                "No missing values in any feature." if n_bad == 0 else f"{n_bad} feature columns have missing values; check them before training.")
+                ("No feature column has missing values." if n_bad == 0 else f"{n_bad} feature columns have missing values.") + tg_txt)
 
         st.subheader("3.3 The target: 21-day excess return")
         h = eda["hist"].copy()
@@ -487,18 +483,18 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
         f.update_traces(marker_color="#60a5fa")
         show(f.update_layout(xaxis_title="Excess return vs the average stock", yaxis_title="Number of stock-days", xaxis_tickformat=".0%"), 380)
         ts = eda["tstats"].iloc[0]
-        explain("How often each excess return occurred. Excess return = a stock's next-month return minus the average stock's on the same day.",
-                "A bell shape centred near 0 means most stocks move close to the average. **Fat tails** (a few very large moves) are typical in finance, "
-                "which is why we clip the target at ±50 % so outliers cannot dominate training.",
-                f"Mean {ts['mean']:.2%}, standard deviation {ts['std']:.1%}, skewness {ts['skew']:.2f}, kurtosis {ts['kurtosis']:.1f} "
-                "(a normal bell curve has kurtosis 0, so higher means fatter tails).")
+        sk = ts['skew']
+        sk_txt = ("big gains are slightly more extreme than big losses" if sk > 0.1
+                  else "big losses are slightly more extreme than big gains" if sk < -0.1 else "gains and losses are about equally extreme")
+        tail_txt = "fat tails, so very large moves happen more often than a normal curve predicts" if ts['kurtosis'] > 1 else "tails close to a normal curve"
+        explain("How often each excess return occurred. Excess return is a stock's next-month return minus the average stock's on the same day.",
+                f"Centred at {ts['mean']:.2%} with a typical spread of {ts['std']:.1%}. Skewness is {sk:.2f} ({sk_txt}) and kurtosis is {ts['kurtosis']:.1f}, which means {tail_txt}.")
         tt = eda["tstats"].rename(columns={"count": "Count", "mean": "Mean", "std": "Std dev", "min": "Min", "max": "Max",
                                            "skew": "Skewness", "kurtosis": "Kurtosis"})
         st.dataframe(tt.style.format({"Count": "{:,.0f}", "Mean": "{:.3f}", "Std dev": "{:.3f}", "Min": "{:.3f}", "Max": "{:.3f}",
                                       "Skewness": "{:.2f}", "Kurtosis": "{:.2f}"}), width="stretch", hide_index=True)
         explain("The numbers behind the histogram.",
-                "*Std dev* is the typical size of a surprise. *Skewness* tells whether big gains or big losses are more extreme. "
-                "*Kurtosis* measures the fatness of the tails.")
+                f"{ts['count']:,.0f} labelled observations, with excess returns from {ts['min']:.1%} to {ts['max']:.1%}.")
 
         st.subheader("3.4 Coverage: observations per year and per stock")
         c1, c2 = st.columns(2)
@@ -509,10 +505,11 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
             show(px.bar(eda["per_stock"], x="ticker", y="count", title="Rows per stock").update_traces(marker_color="#f472b6")
                  .update_layout(xaxis_title="", yaxis_title="Rows", xaxis_tickangle=-90), 340)
         pc = eda["per_stock"]["count"]
-        explain("How much data we have over time (left) and for each stock (right).",
-                "Even bars mean balanced coverage. Shorter bars on the right are recent listings (IPOs) with less history; "
-                "an uneven left chart would mean some years dominate training.",
-                f"Stocks have between {int(pc.min()):,} and {int(pc.max()):,} rows (median {int(pc.median()):,}).")
+        py = eda["per_year"]["count"]
+        trend = "grows over the years" if py.iloc[-1] > py.iloc[0] * 1.1 else "stays roughly even across the years"
+        hist_txt = "history length varies a lot between stocks" if pc.min() / pc.max() < 0.5 else "history length is similar across stocks"
+        explain("How much data there is per year (left) and per stock (right).",
+                f"Rows per year {trend}, from {int(py.min()):,} to {int(py.max()):,}. Stocks have between {int(pc.min()):,} and {int(pc.max()):,} rows (median {int(pc.median()):,}), so {hist_txt}.")
 
         st.subheader("3.5 Are the features redundant? Correlation heatmap")
         cr = eda["corr"]
@@ -521,20 +518,21 @@ corr = Correlation.corr(vec, "v", "pearson").head()[0].toArray()""")
         iu = np.triu_indices_from(cr.values, k=1)
         pairs = pd.DataFrame({"Feature A": cr.index[iu[0]], "Feature B": cr.columns[iu[1]], "Correlation": cr.values[iu]})
         top = pairs.reindex(pairs["Correlation"].abs().sort_values(ascending=False).index).head(6)
-        explain("The correlation between every pair of features (−1 to +1). Computed with Spark MLlib on a 10 % sample.",
-                "Dark red = move together, dark blue = move in opposite directions, white = unrelated. Strong off-diagonal colours mean two features "
-                "carry nearly the same information (for example a 1-month and a 3-month return). This is fine for tree models and Ridge, "
-                "but it explains why importance can be shared between similar features.",
-                f"The most similar pair is {top.iloc[0]['Feature A']} and {top.iloc[0]['Feature B']} (correlation {top.iloc[0]['Correlation']:.2f}).")
+        n_hi = int((pairs["Correlation"].abs() > 0.8).sum())
+        explain("The correlation between every pair of features, from -1 to +1, computed with Spark MLlib on a 10 % sample.",
+                f"{n_hi} feature pairs have an absolute correlation above 0.8. The strongest is {top.iloc[0]['Feature A']} with {top.iloc[0]['Feature B']} ({top.iloc[0]['Correlation']:.2f}); "
+                "features like these carry nearly the same information, so importance can be shared between them.")
         st.dataframe(top.style.format({"Correlation": "{:.2f}"}), width="stretch", hide_index=True)
-        explain("The six most correlated feature pairs.", "Values near ±1 mean the two features are almost duplicates.")
+        ac = top["Correlation"].abs()
+        explain("The six most correlated feature pairs.",
+                f"Their absolute correlations run from {ac.max():.2f} down to {ac.min():.2f}.")
 
         st.subheader("3.6 Scale of the raw features")
         fs = eda["fstats"].rename(columns={"feature": "Feature", "mean": "Mean", "std": "Std dev", "min": "Min", "max": "Max"})
         st.dataframe(fs.style.format({"Mean": "{:.3f}", "Std dev": "{:.3f}", "Min": "{:.3f}", "Max": "{:.3f}"}), width="stretch", hide_index=True)
+        sd_ = fs.set_index("Feature")["Std dev"]
         explain("Basic statistics of each feature before normalisation.",
-                "Compare the *Std dev* and *Max* columns: some features live around 0.02 (volatility) and others reach tens or hundreds (RSI, volume z-score). "
-                "Such different scales, and market-wide swings, are the reason for the cross-sectional z-scores in step 2.")
+                f"Standard deviations run from {sd_.min():.3f} ({sd_.idxmin()}) to {sd_.max():.3f} ({sd_.idxmax()}), a factor of about {sd_.max() / max(sd_.min(), 1e-9):,.0f}, so the raw features are on very different scales.")
 
 # ============================================================================= 4. TRAINING
 elif PI == 3:
@@ -577,17 +575,14 @@ for y in test_years:                                     # walk-forward: one fol
                     color_discrete_map={"Train": "#6366f1", "Embargo (45d)": "#f59e0b", "Test": "#10b981"})
     f.update_yaxes(autorange="reversed")
     show(f, 420)
-    explain("One row per test year. Purple = data the model learns from, orange = the 45-day safety gap, green = the year it is tested on.",
-            "Look at any row: purple always ends **before** green begins. The model never trains on anything after the period it is judged on. "
-            "As you go down the rows, the purple bar grows because the model gets more history each year.",
-            f"{len(years)} walk-forward folds, so each model was trained {len(years)} separate times.")
+    explain("One row per test year: purple is the training period, orange the 45-day embargo, green the test year.",
+            f"{len(years)} yearly folds from {years[0]} to {years[-1]}. Training grows from about {int(years[0]) - 2005} to {int(years[-1]) - 2005} years of history, "
+            "and every test year is separated from its training data by 45 days.")
 
     st.subheader("The three models compared")
     st.table(pd.DataFrame({"Model": list(MODEL_DOC.keys()), "How it works": list(MODEL_DOC.values())}).set_index("Model"))
     explain("The three algorithms from Spark MLlib.",
-            "They all do the same job: take the features of a stock and predict its excess return over the next 21 days. "
-            "Ridge is simple and linear; Random Forest and GBT can learn complex patterns but risk memorising noise, "
-            "so we keep their trees shallow and require many samples per leaf.")
+            "Ridge is the linear baseline; Random Forest and GBT are the non-linear models. All three are trained on identical folds and features, so differences in results come from the model alone.")
 
 # ============================================================================= 5. BACKTEST
 elif PI == 4:
@@ -607,17 +602,18 @@ and hold for one month. Every trade pays **{cost} bps** in costs. All results ar
         s = (1 + spy).cumprod()
         fig.add_scatter(x=s.index, y=s, name="SPY (S&P 500 fund)", line=dict(color=COLORS["SPY"], dash="dash"))
     show(fig.update_layout(title="Growth of $1 invested"), 420)
-    explain("What $1 would have become by following each strategy, after costs, versus simply holding the average stock "
-            + ("or the S&P 500 fund (SPY)." if spy is not None else "."),
-            "A line going up and to the right is good. Compare each model with the dotted/dashed benchmarks: "
-            "a model is only useful if it clearly ends above them with a smooth path.",
-            f"{best} ends at ${(1 + BT[best]['net']).cumprod().iloc[-1]:.2f} per $1 "
-            f"(average stock: ${u.iloc[-1]:.2f}).")
+    ends = ", ".join(f"{m} {(1 + BT[m]['net']).cumprod().iloc[-1]:.2f}" for m in sel)
+    bv = (1 + BT[best]['net']).cumprod().iloc[-1]
+    rel = "above" if bv > u.iloc[-1] else "below"
+    spy_txt = f" and {(1 + spy.dropna()).cumprod().iloc[-1]:.2f} for SPY" if spy is not None and spy.notna().sum() > 0 else ""
+    explain("What 1 USD would have become by following each strategy after costs, compared with holding the average stock" + (" or the S&P 500 fund (SPY)." if spy is not None else "."),
+            f"Final value per 1 USD: {ends}. The average stock ends at {u.iloc[-1]:.2f}{spy_txt}, so {best} finishes {rel} the average stock.")
 
     show(dd.update_layout(title="Drawdown (fall from previous peak)", yaxis_tickformat=".0%"), 330)
+    dds = ", ".join(f"{m} {SUM.loc[m, 'max_drawdown']:.0%}" for m in sel)
+    deep = f" The deepest drawdown belongs to {SUM['max_drawdown'].idxmin()}." if len(sel) > 1 else ""
     explain("How far each strategy was below its own best level at every point in time.",
-            "0 % means a new high. The deeper and longer a dip, the more painful it would have been to hold the strategy.",
-            f"{best}'s worst fall was {SUM.loc[best, 'max_drawdown']:.0%}.")
+            f"Worst falls: {dds}.{deep}")
 
     tab = SUM[["ann_return", "ann_vol", "sharpe", "gross_sharpe", "max_drawdown", "hit_rate", "turnover"]].copy()
     for name, s_ in [("Average stock", UNIV), ("SPY buy & hold", SPY)]:
@@ -628,12 +624,9 @@ and hold for one month. Every trade pays **{cost} bps** in costs. All results ar
     st.dataframe(tab.style.format("{:.1%}", subset=["Yearly return", "Yearly risk", "Worst drop", "Winning months", "Turnover / month"], na_rep="-")
                  .format("{:.2f}", subset=["Sharpe (after costs)", "Sharpe (before costs)"], na_rep="-")
                  .background_gradient(subset=["Sharpe (after costs)"], cmap="RdYlGn"), width="stretch")
-    explain("One summary line per strategy.",
-            "*Yearly return* = average gain per year. *Yearly risk* = how bumpy it is. *Sharpe* = return divided by risk (higher is better). "
-            "*Before vs after costs* shows how much trading fees eat. *Worst drop* = max drawdown. *Winning months* = share of months with a profit. "
-            "*Turnover* = share of the portfolio replaced each month.",
-            f"Costs reduce {best}'s Sharpe from {R['gross_sharpe']:.2f} to {R['sharpe']:.2f}, with {R['turnover']:.0%} of the portfolio traded monthly. "
-            "Try moving the cost slider in the sidebar.")
+    cmp_txt = f" The average stock has a Sharpe of {UNIV['sharpe']:.2f}" + (f" and SPY {SPY['sharpe']:.2f}" if SPY else "") + "."
+    explain("One line per strategy: yearly return and risk, Sharpe (return per unit of risk) before and after costs, worst drop, share of winning months and monthly turnover.",
+            f"{best} has the highest net Sharpe ({R['sharpe']:.2f}); costs cut it from {R['gross_sharpe']:.2f} at {R['turnover']:.0%} monthly turnover, and it wins {R['hit_rate']:.0%} of months.{cmp_txt}")
 
 # ============================================================================= 6. IS IT REAL
 elif PI == 5:
@@ -645,17 +638,14 @@ elif PI == 5:
     yr = pd.DataFrame({m: IC[m].groupby(IC[m].index.year).mean() for m in sel})
     f1 = px.bar(yr, barmode="group", color_discrete_map=COLORS, title="Average IC per year")
     show(f1.update_layout(xaxis_title="", yaxis_title="IC"), 350)
-    explain("Each month, the rank correlation between the model's predictions and the returns that actually happened; averaged by year.",
-            "Above 0 means the model's ranking pointed in the right direction. 0.02-0.05 is already useful in finance. "
-            "What matters is **consistency**: mostly positive bars across years is more convincing than one huge year.",
-            f"{(yr[best] > 0).sum()} of {len(yr)} years have a positive IC for {best}.")
+    ybest = yr[best]
+    explain("Each month, the rank correlation between the model's predictions and the returns that actually happened, averaged by year.",
+            f"{best} has a positive IC in {int((ybest > 0).sum())} of {len(yr)} years. The best year is {ybest.idxmax()} ({ybest.max():.3f}) and the weakest is {ybest.idxmin()} ({ybest.min():.3f}).")
     st.dataframe(SUM[["mean_IC", "ICIR", "IC_t"]].rename(columns={"mean_IC": "Mean IC", "ICIR": "IC consistency (ICIR)", "IC_t": "t-statistic"})
                  .style.format("{:.3f}"), width="stretch")
-    explain("Summary of the IC per model.",
-            "*Mean IC* = average skill. *ICIR* = mean IC divided by its variation (stability). "
-            "*t-statistic* = is the skill distinguishable from zero? Above about 2 suggests it is not just luck.",
-            f"{best}: t = {R['IC_t']:.1f}. " + ("Above 2, so the signal looks statistically real." if R["IC_t"] > 2
-                                                 else "Below 2, so luck cannot be ruled out."))
+    explain("The IC per model: mean IC is the average ranking skill, ICIR is the mean divided by its variation, and the t-statistic measures the distance from zero (above about 2 is usually taken as not luck).",
+            f"{best} has a mean IC of {R['mean_IC']:.3f}, an ICIR of {R['ICIR']:.2f} and t = {R['IC_t']:.1f}, "
+            + ("so the signal is statistically distinguishable from zero." if R["IC_t"] > 2 else "so luck cannot be ruled out."))
 
     st.subheader("6.2 Placebo test")
     null = placebo(preds[preds["model"] == sel[0]], Q)
@@ -665,11 +655,10 @@ elif PI == 5:
         f3.add_vline(x=g, line_width=3, line_color=COLORS.get(m), annotation_text=f"{m} p={(null >= g).mean():.3f}")
     show(f3.update_layout(title="Sharpe of 300 random portfolios vs our models", xaxis_title="Sharpe (before costs)", yaxis_title="Count"), 380)
     pb = (null >= SUM.loc[best, "gross_sharpe"]).mean()
-    explain("We built 300 portfolios that pick stocks **at random** (same dates, same size) and computed their Sharpe. "
-            "The grey bars show what pure luck produces; the coloured lines are our real models.",
-            "If a model's line sits far to the right of the grey bars, luck rarely does that well. "
-            "The *p* value is the share of random portfolios that did at least as well: below 0.05 is the usual bar for 'unlikely to be luck'.",
-            f"{best}: p = {pb:.3f}. " + ("Very few random portfolios match it." if pb < 0.05 else "Random portfolios often match it, so be careful."))
+    pbs = ", ".join(f"{m} p = {(null >= SUM.loc[m, 'gross_sharpe']).mean():.3f}" for m in sel)
+    explain("300 portfolios that pick stocks at random (same dates and size) give the grey histogram of Sharpe ratios; the p value is the share of random portfolios that did at least as well as a model.",
+            f"Random portfolios centre on a Sharpe of {np.median(null):.2f}. {pbs}. "
+            + (f"Very few random portfolios match {best}." if pb < 0.05 else f"Random portfolios often match {best}, so luck is a real possibility."))
 
     st.subheader("6.3 What does the model use?")
     if D["imp"] is None:
@@ -680,11 +669,12 @@ elif PI == 5:
         f = px.bar(imp.sort_values(imp.columns[0]), orientation="h", barmode="group", color_discrete_map=COLORS,
                    title="Feature importance (average over all folds)")
         show(f.update_layout(xaxis_title="Importance", yaxis_title=""), 480)
-        explain("How much each feature contributed to the tree models' decisions (Ridge has no such measure). The values are read from the Spark models trained in step 4.",
-                "A longer bar means the model relied on that feature more. Importances add up to 1. "
-                "If a few features dominate, the model is mostly built on those ideas (see the feature table in step 2). "
-                "Remember from step 3 that correlated features can share their importance.",
-                f"Most important for {imp.columns[0]}: **{imp[imp.columns[0]].idxmax()}**.")
+        parts = []
+        for col_ in imp.columns:
+            t3 = imp[col_].nlargest(3)
+            parts.append(f"{col_}: {', '.join(t3.index)} ({t3.sum():.0%} of importance)")
+        explain("How much each feature contributed to the tree models' decisions (Ridge has no such measure), read from the Spark models trained in step 4.",
+                "Top three features per model: " + "; ".join(parts) + ".")
 
 # ============================================================================= 7. REGIMES
 elif PI == 6:
@@ -722,23 +712,24 @@ labels = pipe.transform(to_spark(test_dates)).select("rid", "cluster")""")
         f.add_hline(y=0, line_color="gray")
         show(f.update_layout(yaxis_tickformat=".1%", xaxis_title="", yaxis_title="Avg monthly return (after costs)"), 380)
         bm = mean[best].dropna()
+        loss_txt = f"The strategy loses money in the {bm.idxmin()} regime." if bm.min() < 0 else "The strategy earns money in every regime."
         explain("Average monthly profit of the long-short strategy during each type of market.",
-                "Bars above 0 = the strategy earned money in that regime, below 0 = it lost. "
-                "If bars differ a lot, the strategy is regime-dependent and you would want to know today's regime (shown above).",
-                f"For {best}, the best regime was **{bm.idxmax()}** ({bm.max():.2%} per month) and the worst **{bm.idxmin()}** ({bm.min():.2%}).")
+                f"For {best}, the best regime is {bm.idxmax()} ({bm.max():.2%} per month) and the worst is {bm.idxmin()} ({bm.min():.2%}). {loss_txt}")
 
         f2 = px.scatter(reg, x="date", y="regime", color="regime", category_orders={"regime": ORDER},
                         color_discrete_map=REGIME_COLORS, title="Which regime was each day in?")
         show(f2.update_layout(showlegend=False, yaxis_title="", xaxis_title=""), 300)
+        share = reg["regime"].value_counts(normalize=True).reindex(ORDER).fillna(0)
         explain("The regime assigned to every test date.",
-                "Each dot is one date. Clusters of dots on 'Stress' mark crisis periods (for example 2020 and 2022 in real data).")
+                "Share of test dates by regime: " + ", ".join(f"{k} {share[k]:.0%}" for k in ORDER) + ".")
 
         cnt = res[sel[0]]["count"].reindex(ORDER).rename("Months")
         tbl = pd.concat([mean.add_suffix(" (avg monthly return)"), cnt], axis=1)
         st.dataframe(tbl.style.format("{:.2%}", subset=tbl.columns[:-1], na_rep="-").format("{:.0f}", subset=["Months"], na_rep="-"),
                      width="stretch")
-        explain("The numbers behind the bar chart plus how many rebalance months fall in each regime.",
-                "A regime with very few months gives a noisy average, so do not over-interpret it.")
+        cn = cnt.fillna(0).astype(int)
+        explain("The numbers behind the bar chart, plus how many rebalance months fall in each regime.",
+                "Months per regime: " + ", ".join(f"{k} {cn[k]}" for k in ORDER) + f". The smallest group has {cn.min()} months, so its average is the least reliable.")
 
 # ============================================================================= 8. LATEST SCORES
 elif PI == 7:
@@ -767,14 +758,13 @@ scored = final_gbt.transform(latest_data).select("date", "ticker", "pred").toPan
         with c2:
             show(px.bar(bot, x="score", y="ticker", orientation="h", title=f"Bottom {n}: short candidates",
                         color_discrete_sequence=["#f87171"]), 380)
-        explain("The stocks the model likes most (left) and least (right) right now.",
-                "The *score* is the predicted excess return versus the average stock over the next ~21 days. "
-                "Left = the stocks the strategy would buy, right = the stocks it would short.")
+        explain("The stocks the model likes most (left, long candidates) and least (right, short candidates) right now. The score is the predicted excess return versus the average stock over the next 21 days.",
+                f"The top scores are {', '.join(top['ticker'].head(3))} (highest {top['score'].max():.3f}); the lowest scores are {', '.join(bot['ticker'].head(3))} (lowest {bot['score'].min():.3f}).")
         txt = st.text_input("Search a ticker")
         view = sg[sg["ticker"].str.contains(txt.upper())] if txt else sg
         st.dataframe(view, width="stretch", hide_index=True)
         explain("The full list of stocks with their score, rank and key features.",
-                "Use the search box to find a stock. Sort by clicking any column header.")
+                f"{len(sg)} stocks are scored, from {sg['score'].min():.3f} to {sg['score'].max():.3f}. Rank 1 is {sg.loc[sg['rank'].idxmin(), 'ticker']}.")
         st.download_button("Download signals (CSV)", sg.to_csv(index=False), "signals_latest.csv")
 
 # ============================================================================= 9. CONCLUSIONS
@@ -791,8 +781,11 @@ else:
 4. **Is it robust?** Placebo p-value for {best}: **{pb:.3f}**. See step 7 for the regime breakdown and step 6.3 for the features used.
 5. **When does it fail?** Check the regime chart in step 7: bars below zero show the market conditions where the strategy loses money.
 """)
-    explain("Plain-language answers generated from the numbers in this run.",
-            "They update when you change the models or the cost slider in the sidebar.")
+    passes = R['IC_t'] > 2 and pb < 0.05
+    explain("Plain-language answers generated from this run's numbers.",
+            ("The signal passes both statistical checks (t-statistic above 2 and placebo p below 0.05)." if passes
+             else "The signal does not pass both statistical checks (t-statistic above 2 and placebo p below 0.05).")
+            + f" The net Sharpe of {best} is {R['sharpe']:.2f} against {UNIV['sharpe']:.2f} for the average stock.")
     c1, c2 = st.columns(2)
     c1.markdown("#### Leakage checklist (what keeps the test honest)\n- Trailing windows and `lag()` only\n- Macro data delayed 1 day\n- Trade at close of *t+1*\n"
                 "- Z-scores use same-day data only\n- Walk-forward splits with a 45-day embargo\n- Regimes fitted on training dates only\n- Costs charged on every rebalance")
