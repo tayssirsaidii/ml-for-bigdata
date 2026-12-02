@@ -16,7 +16,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="Stock Return Prediction at Scale", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Stock Return Prediction at Scale", layout="wide")
 
 EXPORT = Path(__file__).parent / "export"
 PPY = 252 / 21  # monthly rebalances per year
@@ -66,13 +66,14 @@ def explain(what, read, here=None):
     txt = f"**What it shows.** {what}\n\n**How to read it.** {read}"
     if here:
         txt += f"\n\n**In this run.** {here}"
-    st.info(txt, icon="💡")
+    st.info(txt)
 
 
-def spark_box(text, code=None):
-    """Explains how PySpark is used in the current step."""
-    with st.expander("⚡ How PySpark is used in this step", expanded=True):
-        st.markdown(text)
+def spark_box(how, why, code=None):
+    """Explains how PySpark is used in the current step and why Spark is justified there."""
+    with st.expander("How PySpark is used in this step, and why", expanded=True):
+        st.markdown("**How it is used**\n\n" + how)
+        st.markdown("**Why Spark here**\n\n" + why)
         if code:
             st.code(code, language="python")
 
@@ -228,7 +229,7 @@ preds, meta = D["preds"], D["meta"]
 MODELS = sorted(preds["model"].unique())
 
 # ----------------------------------------------------------------------------- sidebar
-st.sidebar.title("📈 Stock ML at Scale")
+st.sidebar.title("Stock ML at Scale")
 page = st.sidebar.radio("Project steps", STEPS)
 PI = STEPS.index(page)
 st.sidebar.divider()
@@ -263,7 +264,7 @@ R = SUM.loc[best]
 
 st.title("Stock Return Prediction at Scale")
 if DEMO:
-    st.markdown('<div class="demo"> <b>Demo mode: synthetic data.</b> No notebook export found in <code>./export</code>. '
+    st.markdown('<div class="demo"><b>Demo mode: synthetic data.</b> No notebook export found in <code>./export</code>. '
                 'Every number is simulated to showcase the interface. Copy the notebook export files into '
                 '<code>./export</code> and the app switches to your real results.</div>', unsafe_allow_html=True)
 st.progress((PI + 1) / len(STEPS), text=f"Step {PI + 1} of {len(STEPS)}: {page[3:]}")
@@ -299,33 +300,40 @@ we test only on data the model has never seen, and we charge realistic costs. Th
             "Read it like a recipe: raw data becomes features, features are explored, models are trained, predictions become a "
             "trading strategy, and the strategy is stress-tested.")
 
-    spark_box("""
-**Why Spark?** Stock data grows fast: every stock has one row per day, and every feature needs rolling calculations over its own history.
-With 150 stocks over 20 years that is already about **750,000 price rows**; with 500 stocks it is millions.
-**PySpark** splits this work across all CPU cores (`local[*]` mode) and the *same code* would run unchanged on a cluster.
-
-**Division of labour.** Spark and Java are too heavy for free web hosting. So Spark runs **offline in the notebook**, does all the heavy
-work, and writes **small files** to `./export`. This Streamlit app only reads those files (the "batch scoring" pattern).
-""", """spark = (SparkSession.builder.master("local[*]").appName("stock-return-ml")
+    spark_box(
+        """Spark runs **offline in the notebook** and does all the heavy work: reading and cleaning prices, building features, training the models and
+clustering the market. It then writes **small files** to `./export`. This Streamlit app only reads those files (the "batch scoring" pattern),
+because Spark and Java are too heavy for free web hosting.""",
+        """- **Data volume.** 150 stocks over 20 years is already about 750,000 price rows, and every feature needs rolling calculations over each stock's own history.
+  With 500 stocks, or intraday prices, the table is several times larger.
+- **Window functions at scale.** Spark has native, parallel window functions (`lag`, `lead`, trailing averages and volatilities) that run on all CPU cores.
+- **Same code from laptop to cluster.** The notebook runs in `local[*]` mode, but the identical code runs on a cluster when the data grows.
+- **One engine for data and models.** Spark MLlib trains the models on the same distributed tables, so there is no hand-over between tools.
+- **Honest scope.** At 150 stocks a single machine could still cope; the pipeline is built so it keeps working when the universe or the history grows.""",
+        """spark = (SparkSession.builder.master("local[*]").appName("stock-return-ml")
          .config("spark.driver.memory", "8g")
          .config("spark.sql.shuffle.partitions", "32")   # fewer partitions = faster on one machine
          .config("spark.sql.ansi.enabled", "false")      # bad numbers give NULL instead of crashing
          .getOrCreate())""")
-    st.subheader("Where Spark is used in each step")
+    st.subheader("Where Spark is used, and why")
     st.table(pd.DataFrame([
-        ("2. Data & features", "`spark.read.parquet`, `Window`, `lag/lead`, `groupBy`, `join`", "Clean prices, compute 13 features per stock per day, normalise across stocks"),
-        ("3. Data exploration", "`agg`, `groupBy`, `sample`, `ml.stat.Correlation`", "Summaries of 700k+ rows; only tiny results go to pandas for plotting"),
-        ("4. Training", "`VectorAssembler`, `LinearRegression`, `RandomForestRegressor`, `GBTRegressor`", "Train 3 models x 9 yearly folds in parallel"),
-        ("5. Backtest", "none (pandas)", "Predictions are small after `.toPandas()`, so the portfolio logic runs in pandas"),
-        ("6. Robustness", "tree `featureImportances`", "IC and placebo run in pandas/NumPy; importances come from the Spark models"),
-        ("7. Regimes", "`Pipeline`: `VectorAssembler` + `StandardScaler` + `KMeans`", "Cluster market days into Calm / Normal / Stress"),
-        ("8. Latest scores", "`fit` + `transform` of a final GBT", "Score every stock on the latest date"),
-    ], columns=["Step", "Spark tools", "Purpose"]).set_index("Step"))
-    explain("A map of which Spark feature does which job.",
-            "Read across a row: the step, the Spark functions used, and why. Step 5 deliberately uses no Spark: once the predictions are "
-            "collected they are tiny, and distributing tiny data would only add overhead.")
+        ("2. Data & features", "`spark.read.parquet`, `Window`, `lag/lead`, `groupBy`, `join`",
+         "Rolling features per stock and z-scores per day over about 750,000 rows"),
+        ("3. Data exploration", "`agg`, `groupBy`, `sample`, `ml.stat.Correlation`",
+         "Statistics over every row; only small summaries reach pandas"),
+        ("4. Training", "`VectorAssembler`, `LinearRegression`, `RandomForestRegressor`, `GBTRegressor`",
+         "27 model fits (3 models x 9 folds), trained in parallel with one API"),
+        ("7. Regimes", "`groupBy`, then `Pipeline`: `VectorAssembler`, `StandardScaler`, `KMeans`",
+         "Averaging across all stock-days is heavy; the clustering reuses the same MLlib pipeline"),
+        ("8. Latest scores", "`fit` and `transform` of a final GBT",
+         "Same model code and feature vector as training, on all labelled rows"),
+    ], columns=["Step", "Spark tools", "Why Spark here"]).set_index("Step"))
+    explain("A map of the steps that use Spark, which Spark tools they rely on, and the reason for using it there.",
+            "Read across a row: the step, the Spark functions used, and the justification. Steps 5, 6 and 9 do not run Spark. "
+            "They work on small tables produced by Spark (a few thousand rows of predictions), where pandas is faster and simpler. "
+            "The feature importance chart in step 6 is read from the Spark models trained in step 4.")
 
-    with st.expander(" Glossary of terms used in this app"):
+    with st.expander("Glossary of terms used in this app"):
         st.markdown("""
 - **Return**: percentage price change. **Excess return**: return of a stock minus the average stock that day.
 - **Long / short**: *long* = buy, bet the price rises. *Short* = sell borrowed shares, bet the price falls.
@@ -352,19 +360,24 @@ elif PI == 1:
 **Features.** A model cannot read raw prices, so we turn each stock's history into
 13 numbers per day that describe its momentum, risk, trend and liquidity (plus 4 macro variables).
 """)
-    spark_box("""
-This is the heaviest Spark step. The notebook does five things, all with the DataFrame API:
+    spark_box(
+        """This is the heaviest Spark step. The notebook does five things with the DataFrame API:
 
 1. **Read and clean**: `spark.read.parquet`, then drop missing or non-positive prices and duplicates (one row per stock per day).
 2. **Window per stock**: `Window.partitionBy("ticker").orderBy("date")` makes Spark treat each stock as its own ordered timeline, so
-   `lag("close", 21)` means "this stock's price 21 trading days ago". **Trailing windows** (`rowsBetween(-(n-1), 0)`) give rolling averages and volatilities.
-3. **Target**: `lead()` looks *forward* to compute the next 21-day return. It is the **only** place the future is used.
-4. **Cross-sectional normalisation**: a second window, `Window.partitionBy("date")`, groups *all stocks on the same day* to compute z-scores and the excess-return target.
-5. **Join, sample and save**: join macro data by date, build a market table with `groupBy("date").agg(...)`, keep every 10th (train) / 21st (test) day with `row_number() % n`,
-   and `write.parquet` so later steps reuse the result.
-
-Spark is **lazy**: these lines only build a plan. Nothing is computed until the `write`/`count`, which then runs everything once, in parallel.
-""", """w = Window.partitionBy("ticker").orderBy("date")        # one ordered timeline per stock
+   `lag("close", 21)` means "this stock's price 21 trading days ago". Trailing windows (`rowsBetween(-(n-1), 0)`) give rolling averages and volatilities.
+3. **Target**: `lead()` looks *forward* to compute the next 21-day return. It is the only place the future is used.
+4. **Cross-sectional normalisation**: a second window, `Window.partitionBy("date")`, groups all stocks on the same day to compute z-scores and the excess-return target.
+5. **Join, sample and save**: join macro data by date, build a market table with `groupBy("date").agg(...)`, keep every 10th (train) and 21st (test) day with `row_number() % n`,
+   and `write.parquet` so later steps reuse the result.""",
+        """- **Many rolling calculations on many rows.** Thirteen features, each a rolling window per stock over about 750,000 rows. Spark computes them as one parallel plan,
+  split by stock.
+- **Two different groupings.** Features group rows by stock, z-scores group rows by date. Spark moves the data between partitions for each grouping automatically;
+  doing the same with repeated pandas group-bys on a growing table is slow and memory-hungry.
+- **Lazy evaluation.** Spark only builds a plan until the `write` or `count`, then optimises and runs the whole chain once. The result is saved as Parquet and cached,
+  so later steps never recompute it.
+- **It scales.** Going from 150 to 500 stocks changes one number in the configuration, not the code.""",
+        """w = Window.partitionBy("ticker").orderBy("date")        # one ordered timeline per stock
 def roll(n): return w.rowsBetween(-(n - 1), 0)         # trailing window: last n rows ending today
 
 df = (px.withColumn("ret_21", F.col("close") / F.lag("close", 21).over(w) - 1)
@@ -406,14 +419,18 @@ elif PI == 2:
     st.markdown("Before modelling, we look at the data: how big is it, is anything missing, what does the target look like, "
                 "and are the features redundant? This protects us from surprises later.")
     eda = D["eda"]
-    spark_box("""
-The exploration runs **in Spark on the full dataset** (every stock-day row), not on a small sample, using four patterns:
+    spark_box(
+        """The exploration runs in Spark on the **full dataset** (every stock-day row), not on a sample, using four patterns:
 
-- **Aggregations** (`agg`, `count`, `sum(isNull)`): dataset size and missing values per column in a single pass.
-- **`groupBy`**: observations per stock and per year; the target histogram is also built in Spark by assigning each value to a bin with `floor()` and counting.
-- **Sampling** (`sample(False, 0.10, seed=42)`): 10 % of rows for the correlation matrix, computed with **Spark MLlib** `Correlation`.
-- **Only tiny results leave Spark**: `.toPandas()` is called on results with a few hundred rows at most, which is what this page plots.
-""", """# missing values for every column, computed in one Spark pass
+- **Aggregations** (`agg`, `count`, `sum(isNull)`): dataset size and missing values for every column in a single pass.
+- **`groupBy`**: observations per stock and per year. The target histogram is also built in Spark by giving each value a bin with `floor()` and counting.
+- **Sampling** (`sample(False, 0.10, seed=42)`): 10 % of the rows for the correlation matrix, computed with Spark MLlib `Correlation`.
+- **Only small results leave Spark**: `.toPandas()` is called on results of a few hundred rows at most, which is what this page plots.""",
+        """- **Statistics over every row.** Counting nulls, building a histogram and counting rows per stock touch all 718,000 rows. Spark does each in one parallel pass.
+- **Small memory footprint.** The notebook and this dashboard never hold the full table in pandas. Only the summaries are collected, so the same exploration still
+  works if the data grows ten times.
+- **Correlation on a sample.** A 10 % sample is enough to estimate correlations, and MLlib computes the matrix without leaving Spark.""",
+        """# missing values for every column, computed in one Spark pass
 missing = eda_df.agg(*[F.sum(F.col(c).isNull().cast("int")).alias(c) for c in check_cols])
 
 # histogram of the target computed inside Spark: bin index = floor((x + 0.5) / 0.02)
@@ -527,16 +544,20 @@ elif PI == 3:
 unrealistically good. Instead, for each test year we train **only on the past**, test on that year, then roll forward and retrain,
 exactly like a real strategy would operate.
 """)
-    spark_box("""
-Training is done with **Spark MLlib**, Spark's machine-learning library:
+    spark_box(
+        """Training uses **Spark MLlib**:
 
 - **`VectorAssembler`** packs the 17 feature columns into one `features` vector column, the format every MLlib model expects.
 - **Estimators** (`LinearRegression` with `elasticNetParam=0` = Ridge, `RandomForestRegressor`, `GBTRegressor`) are configured once in `make_models()`.
-- **For each test year**: `filter` the training rows (dates before *test year start - 45 days*), `cache()` them in memory, call **`.fit()`**
-  (Spark builds the trees in parallel across cores), then **`.transform()`** the test rows to get predictions.
-- Only the **predictions** (a few thousand rows per model) are collected with `.toPandas()` and saved as `predictions.parquet`. That file is what this dashboard uses.
-- Tree models expose **`featureImportances`**, saved for step 6.
-""", """asm = VectorAssembler(inputCols=FEATURE_COLS, outputCol="features", handleInvalid="skip")
+- **For each test year**: `filter` the training rows (dates before *test year start - 45 days*), `cache()` them in memory, call `.fit()`, then `.transform()` the test rows to get predictions.
+- Only the **predictions** (a few thousand rows per model) are collected with `.toPandas()` and saved as `predictions.parquet`. That file feeds the dashboard.
+- Tree models expose **`featureImportances`**, saved for the feature importance chart in step 6.""",
+        """- **Many expensive fits.** 3 models x 9 yearly folds is 27 trainings, each on up to about 68,000 rows and 17 features. Tree ensembles are the costly part,
+  and MLlib builds trees in parallel across cores (or machines on a cluster).
+- **One API for all models.** Linear and tree models share the same `fit` and `transform` calls on the same feature vector, so the walk-forward loop treats them identically.
+- **Reuse in memory.** `cache()` keeps each fold's training set in memory, so the three models do not re-read and re-filter it.
+- **Scalability.** At 150 stocks a single-machine library could also train these models; MLlib is used so the same training code keeps working with 500 stocks or more.""",
+        """asm = VectorAssembler(inputCols=FEATURE_COLS, outputCol="features", handleInvalid="skip")
 
 for y in test_years:                                     # walk-forward: one fold per year
     tr = data.filter(F.col("train_ok") & (F.col("date") < train_end)).cache()
@@ -574,13 +595,6 @@ elif PI == 4:
     st.markdown(f"""
 Each month we **rank all stocks by predicted return**, **buy the top 10 %** and **short the bottom 10 %**, equally weighted,
 and hold for one month. Every trade pays **{cost} bps** in costs. All results are on test years only (never seen in training).
-""")
-    spark_box("""
-**Spark is not used on this page, and that is deliberate.** Spark's job ended when it produced the predictions and sent them to pandas
-with `.toPandas()`: only about 15,000 rows per model. At that size pandas is faster than Spark, because distributing tiny data adds overhead.
-
-This is the usual pattern: **use Spark where the data is big** (features, training), **use light tools where it is small** (portfolio maths, charts).
-That is also why the cost slider in the sidebar recomputes this whole backtest instantly in the browser.
 """)
     fig, dd = go.Figure(), go.Figure()
     for m in sel:
@@ -626,13 +640,6 @@ elif PI == 5:
     st.header("6. Is the signal real or just luck?")
     st.markdown("A good backtest can be luck. Three checks: the **IC** (does the ranking correlate with reality?), "
                 "a **placebo test** (can random portfolios do as well?), and **feature importance** (what is the model using?).")
-    spark_box("""
-- **IC and placebo test: pandas / NumPy.** They work on the small predictions table, so no Spark is needed (same reasoning as step 5).
-- **Feature importance: Spark MLlib.** After `.fit()`, each tree model has a `featureImportances` vector; the notebook stores it for every yearly fold
-  and averages it, which is the chart in 6.3.
-""", """importances[(name, y)] = np.array(fitted.featureImportances.toArray())   # from the Spark model
-imp = pd.DataFrame({m: np.mean([v for (mm, y), v in importances.items() if mm == m], axis=0)
-                    for m in tree_models}, index=FEATURE_COLS)""")
 
     st.subheader("6.1 Information Coefficient (IC)")
     yr = pd.DataFrame({m: IC[m].groupby(IC[m].index.year).mean() for m in sel})
@@ -673,7 +680,7 @@ imp = pd.DataFrame({m: np.mean([v for (mm, y), v in importances.items() if mm ==
         f = px.bar(imp.sort_values(imp.columns[0]), orientation="h", barmode="group", color_discrete_map=COLORS,
                    title="Feature importance (average over all folds)")
         show(f.update_layout(xaxis_title="Importance", yaxis_title=""), 480)
-        explain("How much each feature contributed to the tree models' decisions (Ridge has no such measure).",
+        explain("How much each feature contributed to the tree models' decisions (Ridge has no such measure). The values are read from the Spark models trained in step 4.",
                 "A longer bar means the model relied on that feature more. Importances add up to 1. "
                 "If a few features dominate, the model is mostly built on those ideas (see the feature table in step 2). "
                 "Remember from step 3 that correlated features can share their importance.",
@@ -685,14 +692,17 @@ elif PI == 6:
     st.markdown("A strategy can work in calm markets and fail in crises. We let **K-means clustering (k=3)** group the days using "
                 "the VIX, the yield-curve slope, average stock volatility and average 1-month return. It is **fitted on training dates only**. "
                 "Clusters are named by volatility: lowest = *Calm*, highest = *Stress*.")
-    spark_box("""
-Regimes use **Spark MLlib again**, this time for unsupervised learning:
+    spark_box(
+        """Regimes use Spark in two places:
 
-1. **Market table**: in step 2, `groupBy("date").agg(avg(vol_21), avg(ret_21))` collapses all stocks into one row per day (average market volatility and return).
-2. **`Pipeline`** of three stages: `VectorAssembler` (pack VIX, slope, volatility, return) → `StandardScaler` (put them on the same scale) → `KMeans(k=3)`.
-3. **Per fold, no leakage**: the pipeline is `.fit()` on dates **before** the test year only, then `.transform()` assigns each test date to the nearest cluster centre.
-4. Clusters are **named by their average volatility**: lowest = Calm, middle = Normal, highest = Stress.
-""", """pipe = Pipeline(stages=[
+1. **Market table** (heavy): in step 2, `groupBy("date").agg(avg(vol_21), avg(ret_21))` collapses all stock-days into one row per day (average market volatility and return).
+2. **`Pipeline`** (light): `VectorAssembler` (pack VIX, slope, volatility, return), then `StandardScaler` (same scale), then `KMeans(k=3)`.
+   For each test year the pipeline is `.fit()` on dates **before** the year only, then `.transform()` assigns each test date to the nearest cluster centre.
+   Clusters are named by their average volatility: lowest = Calm, middle = Normal, highest = Stress.""",
+        """- **The aggregation is the big part.** Averaging across every stock for every day reads the whole stock-day table, which is where Spark's parallelism matters.
+- **The clustering itself is small.** The market table has about one row per trading day, so K-means here is cheap. Spark is still used because the pipeline object
+  (assemble, scale, cluster) is fitted on the past and re-applied to new dates with the same code as the other models, and it keeps the whole project in one engine.""",
+        """pipe = Pipeline(stages=[
     VectorAssembler(inputCols=["vix", "slope", "mkt_vol", "mkt_ret_21"], outputCol="raw"),
     StandardScaler(inputCol="raw", outputCol="z", withMean=True, withStd=True),
     KMeans(k=3, seed=42, featuresCol="z", predictionCol="cluster")]).fit(to_spark(train_dates))   # past only
@@ -733,11 +743,15 @@ labels = pipe.transform(to_spark(test_dates)).select("rid", "cluster")""")
 # ============================================================================= 8. LATEST SCORES
 elif PI == 7:
     st.header("8. Latest stock scores (the live signal)")
-    spark_box("""
-After the research is finished, the notebook trains **one final GBT on all labelled data** with the same Spark MLlib code, then
-`.transform()`s the **latest date** (the rows that have no target yet) to score every stock. The result is a tiny table (one row per stock), saved as
-`signals_latest.csv`. This page only reads that file: no Spark runs in the dashboard.
-""", """final_gbt = make_models()["GBT"].fit(data.filter(F.col("train_ok")))        # all labelled data
+    spark_box(
+        """After the research is finished, the notebook trains **one final GBT on all labelled data** with the same MLlib code, then
+`.transform()`s the **latest date** (the rows that have no target yet) to score every stock. The result is a table with one row per stock, saved as
+`signals_latest.csv`. This page only reads that file; no Spark runs in the dashboard.""",
+        """- **Identical preprocessing.** The final model reuses the same `make_models()` definition and the same feature vector as in training, so the live scores are computed
+  exactly like the backtested ones.
+- **Same scale as training.** The final fit uses all labelled rows (about 100,000), the largest training set of the project, which is the case MLlib is built for.
+- **Small output.** Only the scored latest date is collected with `.toPandas()`.""",
+        """final_gbt = make_models()["GBT"].fit(data.filter(F.col("train_ok")))        # all labelled data
 scored = final_gbt.transform(latest_data).select("date", "ticker", "pred").toPandas()   # latest date""")
     sg = D["signals"]
     if sg is None:
